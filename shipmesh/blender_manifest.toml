@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "shipmesh"
+version = "0.6.2"
+name = "ShipMesh"
+tagline = "Check & export game assets - materials, UV, mesh, naming, FBX"
+maintainer = "Maciej Stankiewicz"
+website = "https://github.com/MaciejStann/shipmesh"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["Import-Export", "Pipeline"]
+
+[permissions]
+files = "Write exported FBX files to disk"
