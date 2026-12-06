@@ -72,13 +72,13 @@ AXES = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
 # Target presets -> values of the "FBX Options" below
 TARGET_PRESETS = {
     "UNREAL": dict(fbx_apply_scale_options="FBX_SCALE_UNITS", fbx_bake_space_transform=False,
-                   fbx_axis_forward="-Z", fbx_axis_up="Y", fbx_global_scale=1.0,
+                   fbx_axis_forward="-Z", fbx_axis_up="Y",
                    fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="FACE"),
     "UNITY": dict(fbx_apply_scale_options="FBX_SCALE_ALL", fbx_bake_space_transform=True,
-                  fbx_axis_forward="-Z", fbx_axis_up="Y", fbx_global_scale=1.0,
+                  fbx_axis_forward="-Z", fbx_axis_up="Y",
                   fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="FACE"),
     "GENERIC": dict(fbx_apply_scale_options="FBX_SCALE_NONE", fbx_bake_space_transform=False,
-                    fbx_axis_forward="-Z", fbx_axis_up="Y", fbx_global_scale=1.0,
+                    fbx_axis_forward="-Z", fbx_axis_up="Y",
                     fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="OFF"),
 }
 _applying_preset = False
@@ -107,7 +107,10 @@ class SHIPMESH_Settings(PropertyGroup):
     # --- export: main -----------------------------------------------------
     export_mode: EnumProperty(name="Mode", default="SINGLE", items=[
         ("SINGLE", "One FBX", "All objects of the export set in one file"),
-        ("PER_OBJECT", "FBX per object", "Every object in its own file, named after the object"),
+        ("PER_OBJECT", "Per object", "Every object in its own file - name each file in the list, "
+                                     "empty = object name"),
+        ("LOW_HIGH", "Low/High", "For baking: *_low parts to <name>_low.fbx (materials = texture sets), "
+                                 "*_high parts to <name>_high.fbx. Parts pair up by name"),
     ])
     export_dir: StringProperty(name="Folder", subtype="DIR_PATH", default="//",
                                description="Export folder ('//' = next to the .blend)")
@@ -139,8 +142,11 @@ class SHIPMESH_Settings(PropertyGroup):
                                   description="Do not export while there are errors (red)")
 
     # --- export: native FBX options --------------------------------------
+    # Not part of the Target presets: scale depends on how the scene was modeled, not on the engine
     fbx_global_scale: FloatProperty(name="Scale", default=1.0, min=0.001, max=1000.0,
-                                    soft_min=0.01, soft_max=100.0, update=_custom)
+                                    soft_min=0.01, soft_max=100.0, precision=3,
+                                    description="Export scale (e.g. 100 for a scene modeled 100x too small, "
+                                                "0.01 for the opposite)")
     fbx_apply_scale_options: EnumProperty(name="Apply Scalings", default="FBX_SCALE_UNITS", update=_custom,
                                           items=[
         ("FBX_SCALE_NONE", "All Local", "Custom scale and units scale to each object's transform"),
@@ -217,6 +223,11 @@ class SHIPMESH_Settings(PropertyGroup):
                           description="Triangle budget per object. 0 = off")
     uv_overlap_resolution: IntProperty(name="UV overlap res", default=512, min=64, max=4096,
                                        description="Grid used to detect UV overlaps")
+    ui_tab: EnumProperty(
+        name="Section", default="CHECK",
+        items=[("CHECK", "Check", "Scan, materials, issues and names", "VIEWZOOM", 0),
+               ("EXPORT", "Export", "FBX export", "EXPORT", 1),
+               ("LINK", "Link", "Substance Painter, Maya, ZBrush", "LINKED", 2)])
     show_info: BoolProperty(name="Show info", default=True, description="Show blue info lines")
 
     # --- export set + scan state --------------------------------------------
@@ -228,5 +239,64 @@ class SHIPMESH_Settings(PropertyGroup):
     nomat_faces: IntProperty()       # faces without material in the export set
     nomat_objects: StringProperty()  # "name\tfaces" lines, see materials.nomat_list()
 
+    # --- ShipMesh Link ------------------------------------------------------
+    link_auto_receive: BoolProperty(
+        name="Auto-receive", default=True,
+        description="Apply textures sent from Painter as soon as they arrive")
+    zb_send: EnumProperty(
+        name="Send to ZBrush", options={"ENUM_FLAG"}, default={"uv", "groups", "polypaint"},
+        description="What goes to ZBrush with the mesh",
+        items=[("uv", "UVs", "UV map"), ("groups", "Polygroups", "Materials become polygroups"),
+               ("polypaint", "Polypaint", "The active colour attribute becomes polypaint")])
+    zb_take: EnumProperty(
+        name="Take from ZBrush", options={"ENUM_FLAG"}, default={"uv", "groups", "polypaint", "maps"},
+        description="What is taken from a GoZ send, besides the mesh",
+        items=[("uv", "UVs", "UV map"), ("groups", "Polygroups", "Polygroups become materials"),
+               ("polypaint", "Polypaint", "Polypaint becomes a colour attribute"),
+               ("maps", "Maps", "Texture / normal / displacement maps made in ZBrush")])
+    maya_send: EnumProperty(
+        name="Send to Maya", options={"ENUM_FLAG"}, default={"materials", "rig"},
+        description="What goes to Maya with the mesh and UVs",
+        items=[("materials", "Materials", "Materials with their texture paths"),
+               ("rig", "Rig", "Armature, skin weights and shape keys"),
+               ("anim", "Animation", "Baked animation")])
+    maya_take: EnumProperty(
+        name="Take from Maya", options={"ENUM_FLAG"}, default={"mesh", "materials", "rig", "anim"},
+        description="What is taken from a Maya send (only what Maya sent can be taken)",
+        items=[("mesh", "Mesh", "Geometry and UVs"), ("materials", "Materials", "Replace same-named materials"),
+               ("rig", "Rig", "Armatures, skinning, parenting"), ("anim", "Animation", "Actions")])
+    maya_units: EnumProperty(
+        name="Size in Maya", default="REAL",
+        description="How Blender metres become Maya units (the way back is the reverse)",
+        items=[("REAL", "Real size", "1 m in Blender = 100 cm in Maya (true size, what game engines expect)"),
+               ("UNIT", "1 unit = 1 unit", "1 Blender unit = 1 Maya unit (cm): the model looks 100x smaller "
+                                          "in Maya than real size")])
+    maya_auto_receive: BoolProperty(
+        name="Auto-receive", default=True, description="Bring in what Maya sends as soon as it arrives")
+    zb_auto_receive: BoolProperty(
+        name="Auto-receive", default=True,
+        description="Bring in what ZBrush sends with its GoZ button as soon as it arrives")
+    link_triangulate: BoolProperty(
+        name="Triangulate for Painter", default=True,
+        description="Triangulate the low poly sent to Painter (the FBX copy only, your mesh stays as it is), "
+                    "so Painter bakes and paints on the same triangles the game engine will get")
 
-classes = (SHIPMESH_MaterialEntry, SHIPMESH_ObjectRef, SHIPMESH_Issue, SHIPMESH_CheckToggles, SHIPMESH_Settings)
+
+class SHIPMESH_Preferences(bpy.types.AddonPreferences):
+    bl_idname = __package__
+
+    painter_exe: StringProperty(
+        name="Painter", subtype="FILE_PATH",
+        description="Adobe Substance 3D Painter executable. Empty = default install location")
+
+    def draw(self, context):
+        self.layout.prop(self, "painter_exe")
+
+
+def preferences(context):
+    addon = context.preferences.addons.get(__package__)
+    return addon.preferences if addon else None
+
+
+classes = (SHIPMESH_MaterialEntry, SHIPMESH_ObjectRef, SHIPMESH_Issue, SHIPMESH_CheckToggles, SHIPMESH_Settings,
+           SHIPMESH_Preferences)

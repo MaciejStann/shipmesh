@@ -1,10 +1,10 @@
 import bpy
 from bpy.types import Panel
 
-from . import export_core, materials, naming
+from . import export_core, link, link_blender, link_maya, materials, naming, zbrush_link
 from .checks import CHECKS
 
-VERSION = "0.6.2"  # keep in sync with __init__.bl_info and blender_manifest.toml
+VERSION = "0.13.0"  # keep in sync with __init__.bl_info and blender_manifest.toml
 SEV_ICON = {"ERROR": "CANCEL", "WARNING": "ERROR", "INFO": "INFO"}
 MAX_ISSUE_ROWS = 40
 _HAS_PLACEHOLDER = "placeholder" in bpy.types.UILayout.bl_rna.functions["prop"].parameters
@@ -22,6 +22,21 @@ class _Base:
     bl_category = "ShipMesh"
 
 
+def _tab(context, name):
+    return context.scene.sfe.ui_tab == name
+
+
+def _scanned(context):
+    s = context.scene.sfe
+    return bool(s.scanned_key) and bool(export_core.export_set(s, context))
+
+
+def _counts(s):
+    errors = sum(1 for i in s.issues if i.severity == "ERROR")
+    warns = sum(1 for i in s.issues if i.severity == "WARNING")
+    return errors, warns
+
+
 class SHIPMESH_PT_main(_Base, Panel):
     bl_idname = "SHIPMESH_PT_main"
     bl_label = "ShipMesh"
@@ -35,35 +50,33 @@ class SHIPMESH_PT_main(_Base, Panel):
         objs = export_core.export_set(s, context)
         sel = export_core.get_selection(context)
 
-        row = layout.row()
+        # Status: what will be exported, and how healthy it is - visible from every tab
+        box = layout.box()
+        row = box.row()
         row.scale_y = 1.3
-        row.operator("shipmesh.scan", icon="VIEWZOOM")
+        if sel:
+            row.operator("shipmesh.scan", text=f"Scan Selection ({len(sel)})", icon="VIEWZOOM")
+        else:
+            n = len(export_core.visible_meshes(context, include_high=s.export_mode == "LOW_HIGH"))
+            row.operator("shipmesh.scan", text=f"Scan All Visible ({n})", icon="VIEWZOOM")
+        if s.scanned_key and objs:
+            errors, warns = _counts(s)
+            row = box.row(align=True)
+            row.label(text=f"{len(objs)} object{'s' if len(objs) != 1 else ''}", icon="OBJECT_DATA")
+            row.label(text=f"{s.scanned_tris:,} tris", icon="MESH_DATA")
+            chips = box.row(align=True)
+            err = chips.row(align=True)
+            err.alert = errors > 0
+            err.label(text=f"{errors} error{'s' if errors != 1 else ''}", icon="CANCEL" if errors else "CHECKMARK")
+            chips.label(text=f"{warns} warning{'s' if warns != 1 else ''}", icon="ERROR" if warns else "CHECKMARK")
+            chips.operator("shipmesh.restore_selection", text="", icon="RESTRICT_SELECT_OFF")
+            chips.operator("shipmesh.rescan", text="", icon="FILE_REFRESH")
+            if sel and set(sel) != set(objs):
+                box.label(text="Selection changed - Scan again to use it", icon="INFO")
+        else:
+            box.label(text="Scan to see materials, issues and names", icon="INFO")
 
-        if not s.scanned_key or not objs:
-            if sel:
-                layout.label(text=f"Selected meshes: {len(sel)}", icon="MESH_DATA")
-            else:
-                n = len(export_core.visible_meshes(context))
-                layout.label(text=f"Nothing selected: Scan takes all {n} visible meshes", icon="INFO")
-            return
-
-        row = layout.row(align=True)
-        row.label(text=f"Export set: {len(objs)} object(s)", icon="MESH_DATA")
-        row.operator("shipmesh.restore_selection", text="", icon="RESTRICT_SELECT_OFF")
-        row.operator("shipmesh.rescan", text="", icon="FILE_REFRESH")
-        if sel and set(sel) != set(objs):
-            layout.label(text="Viewport selection differs from export set", icon="INFO")
-        elif not sel:
-            layout.label(text="Nothing selected: Scan re-checks this set", icon="INFO")
-
-        col = layout.column(align=True)
-        errors = sum(1 for i in s.issues if i.severity == "ERROR")
-        warns = sum(1 for i in s.issues if i.severity == "WARNING")
-        col.label(text=f"Tris after export: {s.scanned_tris:,}", icon="MOD_TRIANGULATE")
-        sub = col.row()
-        sub.alert = errors > 0
-        sub.label(text=f"{errors} errors, {warns} warnings",
-                  icon="CANCEL" if errors else ("ERROR" if warns else "CHECKMARK"))
+        layout.row().prop(s, "ui_tab", expand=True)
 
 
 class SHIPMESH_PT_materials(_Base, Panel):
@@ -71,9 +84,13 @@ class SHIPMESH_PT_materials(_Base, Panel):
     bl_label = "Materials"
     bl_parent_id = "SHIPMESH_PT_main"
 
+    @classmethod
+    def poll(cls, context):
+        return _tab(context, "CHECK") and _scanned(context)
+
     def draw_header_preset(self, context):
         s = context.scene.sfe
-        if s.scanned_key and s.export_mode == "SINGLE" and export_core.export_set(s, context):
+        if s.scanned_key and s.export_mode != "PER_OBJECT" and export_core.export_set(s, context):
             self.layout.label(text=f"{len(materials.final_materials(s))} in FBX")
 
     def draw(self, context):
@@ -89,7 +106,7 @@ class SHIPMESH_PT_materials(_Base, Panel):
         for idx, e in enumerate(s.materials):
             if e.material is None:
                 continue
-            box = col.box()
+            box = col
             row = box.row(align=True)
             row.prop(e, "include", text="")
             op = row.operator("shipmesh.replace_material", text="", icon_value=layout.icon(e.material))
@@ -105,14 +122,15 @@ class SHIPMESH_PT_materials(_Base, Panel):
             if e.face_count and not e.include:
                 r = box.row(align=True)
                 r.alert = e.remap is None
-                r.prop(e, "remap", text="Remap to")
-            if e.is_checker:
-                box.label(text="Checker - not exported" if not e.include else "Checker - will be exported!",
-                          icon="INFO" if not e.include else "ERROR")
-            elif e.has_checker_nodes:
-                box.label(text="Has checker texture plugged in", icon="TEXTURE")
+                r.prop(e, "remap", text="    Remap to")
+            if e.is_checker and e.include:
+                r = box.row()
+                r.alert = True
+                r.label(text="    Checker - will be exported!", icon="ERROR")
+            elif e.has_checker_nodes and e.include:
+                box.label(text="    Checker texture plugged in", icon="TEXTURE")
             if e.duplicate_of and e.include:
-                box.label(text=f"Copy of '{e.duplicate_of}'?", icon="DUPLICATE")
+                box.label(text=f"    Copy of '{e.duplicate_of}'?", icon="DUPLICATE")
 
         info = layout.column(align=True)
         if s.export_mode == "PER_OBJECT":
@@ -124,12 +142,9 @@ class SHIPMESH_PT_materials(_Base, Panel):
                        icon="CANCEL" if over else "CHECKMARK")
         else:
             finals = materials.final_materials(s)
-            over = s.max_materials and len(finals) > s.max_materials
-            info.alert = bool(over)
-            info.label(text=f"In FBX: {len(finals)} material(s)",
-                       icon="CANCEL" if over else "CHECKMARK")
-            for m in finals:
-                info.label(text=f"   {m.name}")
+            if s.max_materials and len(finals) > s.max_materials:
+                info.alert = True
+                info.label(text=f"{len(finals)} materials, limit {s.max_materials}", icon="CANCEL")
 
         nomat = materials.nomat_list(s)
         if nomat:
@@ -159,7 +174,6 @@ class SHIPMESH_PT_materials(_Base, Panel):
             r = box.row(align=True)
             r.prop(s, "fallback_material", text="")
             r.operator("shipmesh.new_fallback", text="", icon="ADD")
-        layout.prop(s, "max_materials")
         if any(e.duplicate_of for e in s.materials):
             layout.operator("shipmesh.fix_duplicates", icon="DUPLICATE")
 
@@ -168,6 +182,18 @@ class SHIPMESH_PT_names(_Base, Panel):
     bl_idname = "SHIPMESH_PT_names"
     bl_label = "Names"
     bl_parent_id = "SHIPMESH_PT_main"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return _tab(context, "CHECK") and _scanned(context)
+
+    def draw_header_preset(self, context):
+        s = context.scene.sfe
+        objs = export_core.export_set(s, context)
+        bad = sum(1 for o in objs if naming.name_problem(o.name))
+        if bad:
+            self.layout.label(text=f"{bad} to fix", icon="ERROR")
 
     def draw(self, context):
         layout = self.layout
@@ -180,10 +206,10 @@ class SHIPMESH_PT_names(_Base, Panel):
         plan = naming.plan_names(objs, s)
         col = layout.column(align=True)
         for o, new, problem in plan:
+            if not naming.name_problem(o.name):
+                continue
             row = col.row(align=True)
-            bad = naming.name_problem(o.name)
-            op = row.operator("shipmesh.select_object", text="",
-                              icon="ERROR" if bad else "OBJECT_DATA")
+            op = row.operator("shipmesh.select_object", text="", icon="ERROR")
             op.name = o.name
             row.prop(o, "name", text="")
 
@@ -217,8 +243,17 @@ class SHIPMESH_PT_names(_Base, Panel):
 
 class SHIPMESH_PT_checks(_Base, Panel):
     bl_idname = "SHIPMESH_PT_checks"
-    bl_label = "Checks"
+    bl_label = "Issues"
     bl_parent_id = "SHIPMESH_PT_main"
+
+    @classmethod
+    def poll(cls, context):
+        return _tab(context, "CHECK") and _scanned(context)
+
+    def draw_header_preset(self, context):
+        row = self.layout.row(align=True)
+        row.prop(context.scene.sfe, "show_info", text="", icon="INFO", emboss=False)
+        row.popover(panel="SHIPMESH_PT_check_settings", text="", icon="PREFERENCES")
 
     def draw(self, context):
         layout = self.layout
@@ -229,8 +264,6 @@ class SHIPMESH_PT_checks(_Base, Panel):
         if not len(s.issues):
             layout.label(text="All clear", icon="CHECKMARK")
             return
-
-        layout.prop(s, "show_info")
         groups = {}
         for idx, it in enumerate(s.issues):
             if it.severity == "INFO" and not s.show_info:
@@ -263,26 +296,72 @@ class SHIPMESH_PT_checks(_Base, Panel):
             layout.label(text=f"...and {hidden} more")
 
 
-class SHIPMESH_PT_check_settings(_Base, Panel):
+CHECK_GROUPS = (
+    ("UV", "UV", ("uv_missing", "uv_layers", "uv_overlap", "uv_zero_area", "uv_flipped", "uv_bounds")),
+    ("Mesh", "MESH_DATA", ("geometry", "ngons", "zero_area", "non_manifold", "open_edges", "loose", "tri_budget")),
+    ("Object", "OBJECT_DATA", ("transforms", "naming", "material_slots", "modifiers")),
+)
+
+
+class SHIPMESH_PT_check_settings(Panel):
+    """Popover (gear in the Issues header): which checks run, and their limits."""
     bl_idname = "SHIPMESH_PT_check_settings"
-    bl_label = "Check Settings"
-    bl_parent_id = "SHIPMESH_PT_checks"
-    bl_options = {"DEFAULT_CLOSED"}
+    bl_label = "Checks"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "HEADER"
+    bl_ui_units_x = 18
 
     def draw(self, context):
         layout = self.layout
         s = context.scene.sfe
+        layout.label(text="Checks to run")
+        grid = layout.grid_flow(row_major=False, columns=3, even_columns=True, align=False)
+        listed = set()
+        for title, icon, ids in CHECK_GROUPS:
+            col = grid.column(align=True)
+            col.label(text=title, icon=icon)
+            for cid in ids:
+                if cid in CHECKS:
+                    col.prop(s.checks, cid)
+                    listed.add(cid)
+        rest = [c for c in CHECKS if c not in listed]  # checks added later still show up
+        if rest:
+            col = layout.column(align=True)
+            for cid in rest:
+                col.prop(s.checks, cid)
+        layout.separator()
         col = layout.column(align=True)
-        for cid in CHECKS:
-            col.prop(s.checks, cid)
-        layout.prop(s, "max_tris")
-        layout.prop(s, "uv_overlap_resolution")
+        col.use_property_split = True
+        col.use_property_decorate = False
+        col.prop(s, "max_tris")
+        col.prop(s, "max_materials")
+        col.prop(s, "uv_overlap_resolution")
+
+
+def _draw_file_names(layout, objs):
+    box = layout.box()
+    if not objs:
+        box.label(text="Scan to name the files", icon="INFO")
+        return
+    box.label(text="File names (empty = object name)", icon="FILE")
+    clash = {o for group in export_core.name_conflicts(objs).values() for o in group}
+    col = box.column(align=True)
+    for o in objs:
+        row = col.split(factor=0.42, align=True)
+        row.alert = o in clash
+        row.label(text=o.name, icon="OBJECT_DATA")
+        _prop(row, o, "shipmesh_fbx_name", placeholder=o.name, text="")
 
 
 class SHIPMESH_PT_export(_Base, Panel):
     bl_idname = "SHIPMESH_PT_export"
     bl_label = "Export"
     bl_parent_id = "SHIPMESH_PT_main"
+    bl_options = {"HIDE_HEADER"}
+
+    @classmethod
+    def poll(cls, context):
+        return _tab(context, "EXPORT")
 
     def draw(self, context):
         layout = self.layout
@@ -291,29 +370,28 @@ class SHIPMESH_PT_export(_Base, Panel):
 
         layout.prop(s, "export_mode", expand=True)
         col = layout.column()
-        col.prop(s, "export_dir")
-        sub = col.row()
-        sub.enabled = s.export_mode == "SINGLE"
-        _prop(sub, s, "file_name", placeholder="active object name")
-        col.prop(s, "target")
-
-        box = layout.box()
-        box.prop(s, "bake_transform")
-        box.prop(s, "to_origin")
-
-        box = layout.box()
-        box.prop(s, "triangulate")
-        sub = box.column()
-        sub.active = s.triangulate
-        sub.prop(s, "quad_method")
-        sub.prop(s, "ngon_method")
-
-        layout.prop(s, "bypass_checker_nodes")
-        layout.prop(s, "block_on_errors")
+        if not bpy.data.filepath and s.export_dir in ("", "//"):
+            row = col.row(align=True)  # '//' means nothing in an unsaved file: say so, not a red field
+            row.label(text="Folder: chosen when you export", icon="FILE_FOLDER")
+            row.prop(s, "export_dir", text="", icon_only=True)
+        else:
+            col.prop(s, "export_dir")
+        if s.export_mode == "SINGLE":
+            _prop(col, s, "file_name", placeholder="active object name")
+        elif s.export_mode == "LOW_HIGH":
+            _prop(col, s, "file_name", text="Name", placeholder="active object, without _low")
+        else:
+            _draw_file_names(layout, objs)
+        row = layout.row(align=True)
+        row.prop(s, "target", text="")
+        row.prop(s, "fbx_global_scale")
 
         jobs, err = export_core.export_jobs(context, s, objs)
         if jobs is None:
-            layout.label(text=err, icon="INFO")
+            clash = err.startswith(export_core.CLASH_PREFIX)
+            row = layout.row()
+            row.alert = clash
+            row.label(text=err, icon="ERROR" if clash else "INFO")
         elif len(jobs) == 1:
             layout.label(text=bpy.path.basename(jobs[0][0]), icon="FILE")
         elif jobs:
@@ -321,13 +399,173 @@ class SHIPMESH_PT_export(_Base, Panel):
 
         row = layout.row(align=True)
         row.scale_y = 1.6
-        row.operator("shipmesh.export", icon="EXPORT")
+        row.operator("shipmesh.export_file" if s.export_mode == "SINGLE" else "shipmesh.export",
+                     text="Export FBX", icon="EXPORT")
         row.operator("shipmesh.open_folder", text="", icon="FILE_FOLDER")
+
+
+class SHIPMESH_PT_export_options(_Base, Panel):
+    bl_idname = "SHIPMESH_PT_export_options"
+    bl_label = "Options"
+    bl_parent_id = "SHIPMESH_PT_export"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        s = context.scene.sfe
+        layout.prop(s, "bake_transform")
+        layout.prop(s, "to_origin")
+        layout.prop(s, "triangulate")
+        sub = layout.column()
+        sub.active = s.triangulate
+        sub.prop(s, "quad_method")
+        sub.prop(s, "ngon_method")
+        layout.prop(s, "bypass_checker_nodes")
+        layout.prop(s, "block_on_errors")
+
+
+class SHIPMESH_PT_link(_Base, Panel):
+    """Container: one collapsible sub-panel per app."""
+    bl_idname = "SHIPMESH_PT_link"
+    bl_label = "Link"
+    bl_parent_id = "SHIPMESH_PT_main"
+    bl_options = {"HIDE_HEADER"}
+
+    @classmethod
+    def poll(cls, context):
+        return _tab(context, "LINK")
+
+    def draw(self, context):
+        layout = self.layout
+        row = layout.row()
+        row.label(text="Send the selection, take back what you tick")
+        row.operator("shipmesh.copy_link_log", text="", icon="COPYDOWN")
+
+
+def _send_button(layout, op, icon):
+    row = layout.row(align=True)
+    row.scale_y = 1.5
+    row.operator(op, icon=icon)
+
+
+def _flags(layout, s, prop, label):
+    col = layout.column(align=True)
+    col.label(text=label)
+    col.row(align=True).prop(s, prop, expand=True)
+
+
+def _last(layout, text):
+    if text:
+        row = layout.row()
+        row.active = False  # grey: a status line, not a control
+        row.label(text=text, icon="INFO")
+
+
+def _setup(layout, installed, missing_text, op, reinstall_text):
+    if not installed:
+        box = layout.box()
+        box.alert = True
+        box.label(text=missing_text, icon="ERROR")
+        box.operator(op, icon="PLUGIN")
+    else:
+        row = layout.row()
+        row.active = False
+        row.operator(op, text=reinstall_text, icon="PLUGIN", emboss=False)
+
+
+def _status(layout, up):
+    layout.label(text="", icon="CHECKMARK" if up else "RADIOBUT_OFF")
+
+
+class _AppPanel(_Base):
+    bl_parent_id = "SHIPMESH_PT_link"
+    bl_options = {"DEFAULT_CLOSED"}
+
+
+
+class SHIPMESH_PT_link_painter(_AppPanel, Panel):
+    bl_idname = "SHIPMESH_PT_link_painter"
+    bl_label = "Substance Painter"
+
+    def draw_header_preset(self, context):
+        _status(self.layout, link.alive("painter"))
+
+    def draw(self, context):
+        layout = self.layout
+        s = context.scene.sfe
+        _send_button(layout, "shipmesh.send_to_painter", "BRUSH_DATA")
+        col = layout.column(heading="Send")
+        col.prop(s, "link_triangulate", text="Triangulate low poly")
+        col = layout.column(heading="Take")
+        col.prop(s, "link_auto_receive", text="Textures as soon as they arrive")
+        st = link_blender.state
+        if st["waiting"] and not s.link_auto_receive:
+            row = layout.row()
+            row.label(text=f"{st['waiting']} waiting from Painter", icon="IMPORT")
+            row.operator("shipmesh.link_receive")
+        last = st["last"] if st["last"] and not st["last"].startswith(("ZBrush:", "Maya:")) else ""
+        _last(layout, last)
+        _setup(layout, link_blender.plugin_installed_cached(), "Painter plugin not installed",
+               "shipmesh.install_painter_link", "Reinstall Painter plugin")
+
+
+class SHIPMESH_PT_link_maya(_AppPanel, Panel):
+    bl_idname = "SHIPMESH_PT_link_maya"
+    bl_label = "Maya"
+
+    def draw_header_preset(self, context):
+        _status(self.layout, link.alive("maya"))
+
+    def draw(self, context):
+        layout = self.layout
+        s = context.scene.sfe
+        _send_button(layout, "shipmesh.send_to_maya", "EXPORT")
+        _flags(layout, s, "maya_send", "Send with mesh + UVs")
+        layout.prop(s, "maya_units", text="Size")
+        _flags(layout, s, "maya_take", "Take back")
+        layout.prop(s, "maya_auto_receive", text="As soon as it arrives")
+        st = link_blender.state
+        _last(layout, st["last"] if st["last"].startswith("Maya:") else "")
+        _setup(layout, link_maya.installed(), "Maya plugin not installed",
+               "shipmesh.install_maya_link", "Reinstall Maya plugin")
+        row = layout.row()
+        row.active = False
+        row.label(text="In Maya: ShipMesh menu > Send selection to Blender")
+
+
+class SHIPMESH_PT_zbrush(_AppPanel, Panel):
+    bl_idname = "SHIPMESH_PT_zbrush"
+    bl_label = "ZBrush"
+
+    def draw_header_preset(self, context):
+        _status(self.layout, zbrush_link.goz_installed())
+
+    def draw(self, context):
+        layout = self.layout
+        s = context.scene.sfe
+        if not zbrush_link.goz_installed():
+            box = layout.box()
+            box.alert = True
+            box.label(text="GoZ not found - start ZBrush once", icon="ERROR")
+        _send_button(layout, "shipmesh.send_to_zbrush", "SCULPTMODE_HLT")
+        _flags(layout, s, "zb_send", "Send with the mesh")
+        _flags(layout, s, "zb_take", "Take back")
+        layout.prop(s, "zb_auto_receive", text="As soon as it arrives")
+        if not s.zb_auto_receive:
+            layout.operator("shipmesh.zbrush_receive", icon="IMPORT")
+        if zbrush_link.gob_enabled():
+            box = layout.box()
+            box.alert = True
+            box.label(text="GoB is on too - objects arrive twice", icon="ERROR")
+        _last(layout, zbrush_link.state["last"])
+        row = layout.row()
+        row.active = False
+        row.label(text="In ZBrush: Tool > GoZ / All / Visible")
 
 
 class SHIPMESH_PT_fbx_options(_Base, Panel):
     bl_idname = "SHIPMESH_PT_fbx_options"
-    bl_label = "FBX Options"
+    bl_label = "Advanced FBX"
     bl_parent_id = "SHIPMESH_PT_export"
     bl_options = {"DEFAULT_CLOSED"}
 
@@ -338,7 +576,6 @@ class SHIPMESH_PT_fbx_options(_Base, Panel):
         s = context.scene.sfe
 
         col = layout.column(heading="Transform")
-        col.prop(s, "fbx_global_scale")
         col.prop(s, "fbx_apply_scale_options")
         col.prop(s, "fbx_axis_forward")
         col.prop(s, "fbx_axis_up")
@@ -367,5 +604,6 @@ class SHIPMESH_PT_fbx_options(_Base, Panel):
         sub.prop(s, "fbx_embed_textures")
 
 
-classes = (SHIPMESH_PT_main, SHIPMESH_PT_materials, SHIPMESH_PT_names, SHIPMESH_PT_checks, SHIPMESH_PT_check_settings,
-           SHIPMESH_PT_export, SHIPMESH_PT_fbx_options)
+classes = (SHIPMESH_PT_main, SHIPMESH_PT_materials, SHIPMESH_PT_checks, SHIPMESH_PT_check_settings, SHIPMESH_PT_names,
+           SHIPMESH_PT_export, SHIPMESH_PT_export_options, SHIPMESH_PT_fbx_options, SHIPMESH_PT_link,
+           SHIPMESH_PT_link_painter, SHIPMESH_PT_link_maya, SHIPMESH_PT_zbrush)

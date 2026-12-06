@@ -31,14 +31,15 @@ got = set(sfe.export_core.export_set(S, C))
 ok(res == {"FINISHED"} and got == set(cubes), f"exported all visible meshes: {sorted(o.name for o in got)}")
 ok(set(C.selected_objects) == set(cubes), "and they are selected in the viewport")
 
-print("== 2. Nothing selected, set exists -> Scan reuses + selects it")
+print("== 2. Nothing selected, set exists -> Scan takes all visible meshes (fresh) + selects them")
 for o in C.view_layer.objects: o.select_set(False)
 cubes[0].select_set(True); C.view_layer.objects.active = cubes[0]
 bpy.ops.shipmesh.scan()                      # set = 1 cube
 for o in C.view_layer.objects: o.select_set(False)
 bpy.ops.shipmesh.scan()
-ok(set(sfe.export_core.export_set(S, C)) == {cubes[0]}, "existing set kept")
-ok(set(C.selected_objects) == {cubes[0]}, "set selected in viewport")
+vis = set(sfe.export_core.visible_meshes(C))
+ok(set(sfe.export_core.export_set(S, C)) == vis and len(vis) > 1, "all visible meshes, not the old 1-object set")
+ok(set(C.selected_objects) == vis, "set selected in viewport")
 draw_all(sfe.ui.classes, C, ok)
 sfe.unregister()
 print("\nRESULT:", "ALL PASSED" if not FAIL else f"{len(FAIL)} FAILED: {FAIL}")

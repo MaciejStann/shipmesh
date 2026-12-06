@@ -516,9 +516,11 @@ def check_modifiers(obj, md, settings):
     return [Issue(INFO, "modifiers", obj.name, f"Modifiers applied: {names}")]
 
 
-def run_checks(obj, md, settings, toggles):
+def run_checks(obj, md, settings, toggles, skip=()):
     issues = []
     for cid, c in CHECKS.items():
+        if cid in skip:
+            continue
         if toggles is None or getattr(toggles, cid, c.default):
             issues.extend(c.run(obj, md, settings))
     return issues

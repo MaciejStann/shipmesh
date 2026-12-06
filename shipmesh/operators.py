@@ -5,8 +5,9 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator
+from bpy_extras.io_utils import ExportHelper
 
-from . import checks, export_core, materials, naming
+from . import checks, export_core, link, link_blender, link_maya, materials, naming, props, zbrush_link
 from .checks import ERROR
 
 
@@ -32,7 +33,7 @@ def _select_objects(context, objs, active=None):
         context.view_layer.objects.active = act
 
 
-def _auto_scan(context):
+def _auto_scan(context, reuse_set=True):
     """Scan for the Scan/Export buttons.
     Selection -> becomes the export set.
     Nothing selected -> existing export set, else all visible meshes; and select them
@@ -41,13 +42,15 @@ def _auto_scan(context):
     s = _settings(context)
     if export_core.get_selection(context):
         return export_core.scan(context, s), ""
-    current = export_core.export_set(s, context)
-    objs = current or export_core.visible_meshes(context)
+    current = export_core.export_set(s, context) if reuse_set else []
+    objs = current or export_core.visible_meshes(context, include_high=s.export_mode == "LOW_HIGH")
     issues = export_core.scan(context, s, objs)
     if not objs:
         return issues, "No visible mesh objects in the scene"
-    if context.mode == "OBJECT":
-        _select_objects(context, objs)
+    if context.mode == "OBJECT":  # show what was scanned - but never the high poly: Tab would
+        light = [o for o in objs if export_core.lh_split(o.name)[1] != "high"  # put millions of
+                 and len(o.data.polygons) <= export_core.LARGE_FACES]           # faces into Edit Mode
+        _select_objects(context, light or objs[:1])
     what = "export set" if current else "all visible meshes"
     return issues, f"Nothing selected - using {what} ({len(objs)})"
 
@@ -64,11 +67,12 @@ def _rescan(context):
 class SHIPMESH_OT_scan(Operator):
     bl_idname = "shipmesh.scan"
     bl_label = "Scan Selection"
-    bl_description = "Make the selected meshes the export set, list their materials and run all checks"
+    bl_description = ("Make the selected meshes the export set (nothing selected: all visible meshes), "
+                      "list their materials and run all checks")
     bl_options = {"REGISTER"}
 
     def execute(self, context):
-        issues, note = _auto_scan(context)
+        issues, note = _auto_scan(context, reuse_set=False)
         errors = sum(1 for i in issues if i.severity == ERROR)
         msg = f"Scan: {errors} error(s), {len(issues) - errors} other note(s)"
         self.report({"WARNING"} if errors else {"INFO"}, f"{note}. {msg}" if note else msg)
@@ -86,73 +90,282 @@ class SHIPMESH_OT_rescan(Operator):
         return {"FINISHED"}
 
 
+def _draw_export_info(self, context):
+    """Shown in the side panel of the export file browser."""
+    s = _settings(context)
+    objs = export_core.export_set(s, context)
+    col = self.layout.column()
+    col.label(text=f"Export set from last Scan ({len(objs)}):")
+    for o in objs[:8]:
+        col.label(text="   " + o.name, icon="OBJECT_DATA")
+    if len(objs) > 8:
+        col.label(text=f"   ... {len(objs) - 8} more")
+    if s.export_mode == "PER_OBJECT":
+        col.label(text="One FBX per object - names from the panel list", icon="INFO")
+    elif s.export_mode == "LOW_HIGH":
+        col.label(text="Two files: <name>_low.fbx and <name>_high.fbx", icon="INFO")
+    sel = set(export_core.get_selection(context))
+    if sel and sel != set(objs):
+        col.label(text="Viewport selection differs from the set.", icon="ERROR")
+        col.label(text="To export it: Cancel, then Scan Selection.")
+
+
+def _export_poll(cls, context):
+    return any(o is not None and o.type == "MESH" for o in context.view_layer.objects)
+
+
+def _ensure_export_set(context):
+    s = _settings(context)
+    if not export_core.export_set(s, context):  # never scanned: same rules as the Scan button
+        _auto_scan(context)
+    return export_core.export_set(s, context)
+
+
+def _run_export(self, context):
+    """Export the export set with the current settings (folder, names, FBX options)."""
+    settings = _settings(context)
+    objects = _ensure_export_set(context)
+    if not objects:
+        self.report({"ERROR"}, "Nothing to export - no visible mesh objects")
+        return {"CANCELLED"}
+    jobs, err = export_core.export_jobs(context, settings, objects)
+    if jobs is None:
+        self.report({"ERROR"}, err)
+        return {"CANCELLED"}
+
+    prev_mode = _ensure_object_mode(context)
+    try:
+        issues = export_core.scan(context, settings, objects)
+        errors = [i for i in issues if i.severity == ERROR]
+        if errors and settings.block_on_errors:
+            self.report({"ERROR"},
+                        f"Export blocked: {len(errors)} error(s). First: {errors[0].message}")
+            return {"CANCELLED"}
+
+        ok, msg, _files = export_core.export_all(context, settings, objects)
+    finally:
+        if prev_mode == "EDIT_MESH" and context.view_layer.objects.active is not None:
+            bpy.ops.object.mode_set(mode="EDIT")
+
+    self.report({"INFO"} if ok else {"ERROR"}, msg)
+    return {"FINISHED"} if ok else {"CANCELLED"}
+
+
 class SHIPMESH_OT_export(Operator):
+    """Folder picker: used for 'FBX per object' (file names come from the panel list)."""
     bl_idname = "shipmesh.export"
     bl_label = "Export FBX"
-    bl_description = "Re-check the export set (last Scan) and export it to one FBX"
+    bl_description = "Pick the export folder and export the export set (last Scan)"
     bl_options = {"REGISTER"}
 
     directory: StringProperty(subtype="DIR_PATH", options={"HIDDEN", "SKIP_SAVE"})
     filter_folder: BoolProperty(default=True, options={"HIDDEN", "SKIP_SAVE"})
 
-    @classmethod
-    def poll(cls, context):
-        return any(o is not None and o.type == "MESH" for o in context.view_layer.objects)
+    poll = classmethod(_export_poll)
+    draw = _draw_export_info
 
     def invoke(self, context, event):
         s = _settings(context)
-        if export_core.resolve_folder(s)[0] is None:
-            # .blend not saved and folder is relative: let the user pick a folder
-            self.directory = ""
-            context.window_manager.fileselect_add(self)
-            return {"RUNNING_MODAL"}
-        sel = set(export_core.get_selection(context))
-        if sel and sel != set(export_core.export_set(s, context)):
-            return context.window_manager.invoke_props_dialog(self, width=360)
-        return self.execute(context)
+        self.directory = export_core.default_export_path(context, s, _ensure_export_set(context))
+        if s.export_mode == "SINGLE":
+            self.directory = os.path.dirname(self.directory)
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
 
-    def draw(self, context):
+    def execute(self, context):
+        if self.directory:  # picked in the folder browser
+            _settings(context).export_dir = self.directory
+        return _run_export(self, context)
+
+
+class SHIPMESH_OT_export_file(Operator, ExportHelper):
+    """Save-as: used for 'One FBX', the browser opens with the typed (or default) name."""
+    bl_idname = "shipmesh.export_file"
+    bl_label = "Export FBX"
+    bl_description = "Pick folder and file name, then export the export set (last Scan) to one FBX"
+    bl_options = {"REGISTER"}
+
+    filename_ext = ".fbx"
+    filter_glob: StringProperty(default="*.fbx", options={"HIDDEN"})
+
+    poll = classmethod(_export_poll)
+    draw = _draw_export_info
+
+    def invoke(self, context, event):
         s = _settings(context)
-        objs = export_core.export_set(s, context)
-        col = self.layout.column()
-        col.label(text="Viewport selection is different from the export set.", icon="INFO")
-        col.label(text=f"OK exports the set from last Scan ({len(objs)}):")
-        names = ", ".join(o.name for o in objs[:6]) + (" ..." if len(objs) > 6 else "")
-        col.label(text=f"   {names}")
-        col.label(text="To export the selection instead: Cancel, then Scan Selection.")
+        self.filepath = export_core.default_export_path(context, s, _ensure_export_set(context))
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        s = _settings(context)
+        if self.filepath:
+            folder, base = os.path.split(bpy.path.abspath(self.filepath))
+            if folder:
+                s.export_dir = folder + os.sep
+            if base and s.export_mode == "SINGLE":
+                stem = base[:-4] if base.lower().endswith(".fbx") else base
+                default = export_core.default_stem(context, s, export_core.export_set(s, context))
+                if export_core.fbx_basename(stem) != default + ".fbx":
+                    s.file_name = stem  # remember a changed name; the default keeps following the object
+        return _run_export(self, context)
+
+
+class SHIPMESH_OT_send_to_painter(Operator):
+    bl_idname = "shipmesh.send_to_painter"
+    bl_label = "Send to Painter"
+    bl_description = ("Check the export set and send it to Substance 3D Painter as one mesh: "
+                      "new project, or the mesh is replaced in the project it came from")
+    bl_options = {"REGISTER"}
+
+    poll = classmethod(_export_poll)
 
     def execute(self, context):
         settings = _settings(context)
-        if self.directory:  # picked in the folder browser
-            settings.export_dir = self.directory
-        objects = export_core.export_set(settings, context)
-        if not objects:  # never scanned: same rules as the Scan button
-            _auto_scan(context)
-            objects = export_core.export_set(settings, context)
+        objects = _ensure_export_set(context)
         if not objects:
-            self.report({"ERROR"}, "Nothing to export - no visible mesh objects")
+            self.report({"ERROR"}, "Nothing to send - no visible mesh objects")
             return {"CANCELLED"}
-        jobs, err = export_core.export_jobs(context, settings, objects)
-        if jobs is None:
-            self.report({"ERROR"}, err)
-            return {"CANCELLED"}
-
         prev_mode = _ensure_object_mode(context)
         try:
             issues = export_core.scan(context, settings, objects)
             errors = [i for i in issues if i.severity == ERROR]
             if errors and settings.block_on_errors:
-                self.report({"ERROR"},
-                            f"Export blocked: {len(errors)} error(s). First: {errors[0].message}")
+                self.report({"ERROR"}, f"Not sent: {len(errors)} error(s). First: {errors[0].message}")
                 return {"CANCELLED"}
-
-            ok, msg, _files = export_core.export_all(context, settings, objects)
+            ok, msg, _key = link_blender.send_mesh(context, settings, objects)
         finally:
             if prev_mode == "EDIT_MESH" and context.view_layer.objects.active is not None:
                 bpy.ops.object.mode_set(mode="EDIT")
+        if not ok:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        prefs = props.preferences(context)
+        exe = link_blender.painter_executable(prefs.painter_exe if prefs else "")
+        if exe:
+            try:
+                if link_blender.ensure_painter(exe):
+                    msg += " - starting Painter"
+            except Exception as ex:  # noqa: BLE001 - the mesh is sent; a failed start must not hide that
+                msg += f" - could not start Painter ({ex}), start it by hand"
+        elif not link_blender.painter_up():
+            msg += " - waiting for Painter (start it, or set its path in the add-on preferences)"
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
 
+
+class SHIPMESH_OT_send_to_zbrush(Operator):
+    bl_idname = "shipmesh.send_to_zbrush"
+    bl_label = "Send to ZBrush"
+    bl_description = ("Send the selected meshes to ZBrush as SubTools (GoZ): UVs, materials as polygroups, "
+                      "colour as polypaint. ZBrush's GoZ button sends them back and replaces them here")
+    bl_options = {"REGISTER"}
+
+    @classmethod
+    def poll(cls, context):
+        return any(o.type == "MESH" for o in context.selected_objects)
+
+    def execute(self, context):
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")  # edit-mode changes are only in the mesh after this
+        ok, msg = zbrush_link.send([o for o in context.selected_objects if o.type == "MESH"],
+                                   set(context.scene.sfe.zb_send))
         self.report({"INFO"} if ok else {"ERROR"}, msg)
         return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class SHIPMESH_OT_zbrush_receive(Operator):
+    bl_idname = "shipmesh.zbrush_receive"
+    bl_label = "Get from ZBrush"
+    bl_description = "Bring in the last GoZ send from ZBrush now"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        zbrush_link.state["list_mtime"] = -1.0  # take the current list even if it was seen
+        n = zbrush_link.receive_pending()
+        self.report({"INFO"}, zbrush_link.state["last"] if n else "Nothing from ZBrush")
+        return {"FINISHED"}
+
+
+class SHIPMESH_OT_link_receive(Operator):
+    bl_idname = "shipmesh.link_receive"
+    bl_label = "Receive"
+    bl_description = "Apply what Painter sent (textures)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        n = link_blender.receive_all()
+        self.report({"INFO"}, link_blender.state["last"] if n else "Nothing waiting")
+        return {"FINISHED"}
+
+
+class SHIPMESH_OT_copy_link_log(Operator):
+    bl_idname = "shipmesh.copy_link_log"
+    bl_label = "Copy Log"
+    bl_description = "Copy the ShipMesh Link log and diagnostics to the clipboard (paste it into a message)"
+
+    def execute(self, context):
+        context.window_manager.clipboard = link_blender.report_text()
+        self.report({"INFO"}, "ShipMesh Link log copied")
+        return {"FINISHED"}
+
+
+class SHIPMESH_OT_install_painter_link(Operator):
+    bl_idname = "shipmesh.install_painter_link"
+    bl_label = "Install Painter Plugin"
+    bl_description = ("Copy the ShipMesh Link plugin into Painter's startup folder. "
+                      "It loads by itself every time Painter starts")
+
+    def execute(self, context):
+        try:
+            path = link_blender.install_painter_plugin()
+        except OSError as ex:
+            self.report({"ERROR"}, f"Could not install: {ex}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Installed {path} - restart Painter if it is open (Painter itself is not reinstalled)")
+        return {"FINISHED"}
+
+
+class SHIPMESH_OT_send_to_maya(Operator):
+    bl_idname = "shipmesh.send_to_maya"
+    bl_label = "Send to Maya"
+    bl_description = ("Send the selected meshes to Maya as FBX (mesh + UVs, plus what is ticked). "
+                      "Maya updates the objects it got before and adds new ones")
+    bl_options = {"REGISTER"}
+
+    @classmethod
+    def poll(cls, context):
+        return any(o.type in {"MESH", "ARMATURE"} for o in context.selected_objects)
+
+    def execute(self, context):
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        s = context.scene.sfe
+        ok, msg = link_maya.send(context, list(context.selected_objects), set(s.maya_send) | {"mesh"},
+                                 units=s.maya_units)
+        if ok and not link.alive("maya"):
+            if link_maya.launch_if_needed():
+                msg += " - starting Maya"
+            elif not link_maya.installed():
+                msg += " - install the Maya plugin first (Link > Maya)"
+        self.report({"INFO"} if ok else {"ERROR"}, msg)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class SHIPMESH_OT_install_maya_link(Operator):
+    bl_idname = "shipmesh.install_maya_link"
+    bl_label = "Install Maya Plugin"
+    bl_description = ("Copy the ShipMesh Link plugin into maya/scripts and start it from userSetup.py "
+                      "(every Maya version). Later updates load in Maya by themselves")
+
+    def execute(self, context):
+        try:
+            path = link_maya.install()
+        except OSError as ex:
+            self.report({"ERROR"}, f"Could not install: {ex}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Installed {path} - restart Maya once if it is open")
+        return {"FINISHED"}
 
 
 class SHIPMESH_OT_open_folder(Operator):
@@ -614,6 +827,7 @@ class SHIPMESH_OT_apply_names(Operator):
         return {"FINISHED"}
 
 
-classes = (SHIPMESH_OT_scan, SHIPMESH_OT_rescan, SHIPMESH_OT_export, SHIPMESH_OT_open_folder, SHIPMESH_OT_restore_selection, SHIPMESH_OT_select_issue, SHIPMESH_OT_issue_info,
+classes = (SHIPMESH_OT_scan, SHIPMESH_OT_rescan, SHIPMESH_OT_export, SHIPMESH_OT_export_file, SHIPMESH_OT_send_to_painter, SHIPMESH_OT_send_to_maya, SHIPMESH_OT_install_maya_link, SHIPMESH_OT_send_to_zbrush, SHIPMESH_OT_zbrush_receive, SHIPMESH_OT_link_receive, SHIPMESH_OT_copy_link_log,
+           SHIPMESH_OT_install_painter_link, SHIPMESH_OT_open_folder, SHIPMESH_OT_restore_selection, SHIPMESH_OT_select_issue, SHIPMESH_OT_issue_info,
            SHIPMESH_OT_select_material, SHIPMESH_OT_replace_material,
            SHIPMESH_OT_fix_duplicates, SHIPMESH_OT_assign_material, SHIPMESH_OT_new_fallback, SHIPMESH_OT_select_object, SHIPMESH_OT_apply_names)

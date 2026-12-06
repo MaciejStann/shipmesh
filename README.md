@@ -2,62 +2,103 @@
 
 # ShipMesh
 
-**Check & export game assets from Blender to FBX.**
+**Check, export & link game assets from Blender.**
 
-ShipMesh catches the problems that only show up after an asset leaves Blender: a UV checker material that lands in Substance Painter as an extra texture set, a `.001` name in Unreal, an empty material slot whose faces the FBX exporter silently gives to another material.
+ShipMesh catches the problems that only show up after an asset leaves Blender - a UV checker material that turns into an extra texture set in Substance Painter, a `.001` name in Unreal, an empty material slot whose faces the FBX exporter quietly hands to another material - and then gets the asset where it needs to go: an FBX for the engine, or a round trip through Substance Painter, Maya or ZBrush.
 
 ![ShipMesh](docs/images/featured.png)
 
+## The panel
+
+*3D Viewport > N > ShipMesh.* A status box stays on top - scan button, objects, triangles, errors and warnings - and three tabs below it show one part at a time.
+
+![Panel layout](docs/images/panel.png)
+
 ## Features
 
-**Materials**
-- See every material that will end up in the FBX, then uncheck or remap it before export
-- Material limit per FBX
-- `.001` duplicates detected by content, not by name, and merged in one click
-- Assign a material to objects or faces that have none
-- UV checker materials (Zen UV, Mio3 UV, generic checker/grid textures) are detected and kept out of the export
-
-**17 checks**
-- **UV:** missing UV map, several UV maps, overlaps, zero-area UVs, flipped UVs, UVs outside 0-1
-- **Mesh:** empty mesh, n-gons, degenerate faces, non-manifold edges, open edges, loose geometry, triangle budget
-- **Object:** unapplied or negative transforms, default and `.001` names, faces without material, modifiers that will be applied
-
-Click an issue to select the object, or the exact faces in Edit Mode.
-
-**Export**
-- One FBX for the whole set, or one FBX per object
-- Triangulates a copy on export, so your scene stays untouched
-- Scale / rotation baking, optional move to origin
-- Unreal, Unity and generic presets
+### Check & fix
+- **17 checks**: UVs (missing, several maps, overlaps, zero-area, flipped, outside 0-1), mesh (empty, n-gons, degenerate faces, non-manifold and open edges, loose geometry, triangle budget), object (unapplied or negative transforms, default and `.001` names, faces without material, modifiers that will be applied)
+- Click an issue to select the object, or the exact faces in Edit Mode
+- Choose which checks run and set the limits in one popover (gear in the *Issues* header), grouped into UV / Mesh / Object
+- **Materials**: see every material that ends up in the FBX, uncheck or remap it, set a limit per FBX, merge `.001` copies (found by content, not by name), assign a material to faces that have none
+- UV checker materials (Zen UV, Mio3 UV, generic checker/grid textures) are recognised and kept out of the export
 - Batch naming with an `SM_` prefix, mesh data renamed too; `UCX_` collision meshes are left alone
-- Optional block on errors
+
+### Export
+- One FBX for the set, one FBX per object (each with its own file name), or **Low/High** for baking: `*_low` parts to `<name>_low.fbx`, `*_high` parts to `<name>_high.fbx` (not triangulated), paired by name, missing halves reported
+- *Export FBX* opens a save dialog with your file name already filled in
+- Unreal / Unity / generic presets, export scale (e.g. 100 or 0.01), scale and rotation baking, optional move to origin
+- Triangulates a copy, so your scene stays as it is
+- Warns when two objects would write the same file (case-insensitive, safe on Windows); optional block on errors
+
+### Link
+Two-way bridges, in the spirit of GoB: no commands to type, nothing to click on the receiving side. Each app has its own collapsible panel in the **Link** tab, all laid out the same way: send button, what to send, what to take back.
+
+![ShipMesh Link](docs/images/link.png)
+
+| | Blender sends | Blender takes back |
+|---|---|---|
+| **Substance Painter** | low poly (triangulated if you like) - new project, or the mesh replaced with strokes kept | textures wired into your materials, optionally the low poly too |
+| **Maya 2025+** | FBX in true size or 1:1, clean transforms: mesh + UVs, materials, rig, animation | the same objects updated (modifiers kept): mesh, materials, rig, animation |
+| **ZBrush** (GoZ) | SubTools: UVs, materials as polygroups, colour as polypaint | the sculpt, polygroups back to materials, polypaint, texture / normal / displacement maps |
+
+Every receive is one undo step, and every side has a *Copy log* button for bug reports.
 
 ## Install
 
 Blender 4.2 or newer (tested on 4.2 LTS and 5.0).
 
-1. Download `shipmesh-0.6.2.zip` from [Releases](https://github.com/MaciejStann/shipmesh/releases).
-2. Drag the zip into Blender, or go to *Edit > Preferences > Get Extensions*, open the dropdown in the top right and choose *Install from Disk*.
+1. Download `shipmesh-0.13.0.zip` from [Releases](https://github.com/MaciejStann/shipmesh/releases).
+2. Drag the zip into Blender, or *Edit > Preferences > Get Extensions* > dropdown in the top right > *Install from Disk*.
 3. In the 3D Viewport press **N** and open the **ShipMesh** tab.
 
 ## Usage
 
 ![Workflow](docs/images/workflow.png)
 
-1. **Scan** - select the objects you want to export and press *Scan Selection*. With nothing selected, ShipMesh scans all visible meshes.
-2. **Fix** - review materials and names, click any issue to jump to it.
-3. **Export** - pick the target and folder, press *Export FBX*.
+1. **Scan** - select what you want to export and press *Scan Selection* (nothing selected = all visible meshes).
+2. **Check** tab - review materials and names, click an issue to jump to it.
+3. **Export** tab - pick the mode, target and scale, press *Export FBX*.
+4. **Link** tab - or send the asset to Painter, Maya or ZBrush.
 
-![ShipMesh in Blender](docs/images/screenshot.png)
+## Link setup
+
+### Substance Painter (12.x)
+*Link > Substance Painter > Install Painter Plugin*, then restart Painter once. The plugin lives in Painter's `python/startup` folder and reloads itself whenever Blender updates it.
+
+- **Send to Painter**: the export set is checked and sent as one mesh, always with Blender's default FBX units, so "preserve strokes" never fails on a unit mismatch. A different asset closes a saved project by itself and asks only when there are unsaved changes.
+- **Back**: every texture export in Painter goes to Blender. *Send textures to Blender* exports with the PBR Metallic Roughness preset in one click; *Send low poly + textures* brings the mesh along. Base Color, Roughness, Metallic, Normal, Emission, Opacity and packed ORM are wired up; 8-bit colour maps are read as sRGB.
+
+### Maya (2025+)
+*Link > Maya > Install Maya Plugin* (copies `shipmesh_maya.py` into `maya/scripts` and starts it from `userSetup.py`, for every Maya version), then restart Maya once. Later updates load by themselves.
+
+- **Send to Maya**: Maya merges the FBX - objects it got before are updated, new ones added - and starts by itself if it is closed. *Size in Maya*: real size (1 m = 100 cm, what engines expect) or 1 unit = 1 unit.
+- **Back**: in Maya, *ShipMesh* menu > *Send selection to Blender* (the Link window has ticks for materials, rig + skin, animation). Maya turns `.` into `_` in names; ShipMesh maps them back.
+
+### ZBrush
+Nothing to install in ZBrush - ShipMesh speaks ZBrush's own GoZ protocol and registers Blender as a GoZ target itself (GoB is not needed).
+
+- **Send to ZBrush**: selected meshes become SubTools. Modifiers stay in Blender; n-gons are split.
+- **Back**: *GoZ* (active SubTool), *All* or *Visible* in ZBrush's Tool palette. Unknown SubTools land in *ShipMesh from ZBrush*. Keep SubTool names unique.
+- If GoB is on too, objects arrive twice - ShipMesh warns about it.
+
+Exchange folder for Painter and Maya: `%LOCALAPPDATA%/ShipMesh/Link` on Windows (override with `SHIPMESH_LINK_DIR`). Messages are small JSON files written atomically and wait while the other app is closed. Nothing listens on the network.
 
 ## Tests
 
-The tests run headless on the `bpy` module (Blender as a Python module) and cover materials, checker detection, naming, selection and export.
+Headless on the `bpy` module (Blender as a Python module). The Painter and Maya plugins run their real logic on stand-ins for the Painter API and `maya.cmds`; GoZ files are checked against files written by ZBrush 2026.
 
 ```
 pip install bpy==5.0.1      # or bpy==4.2.0; both need Python 3.11
 python tests/run_all.py
+
+# Painter plugin UI (needs PySide6):
+QT_QPA_PLATFORM=offscreen python tests/painter_ui_check.py
 ```
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

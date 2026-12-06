@@ -176,10 +176,10 @@ cleanup(new)
 print("== 8. Target presets / Custom")
 S.target = "UNITY"
 ok(S.fbx_apply_scale_options == "FBX_SCALE_ALL" and S.fbx_bake_space_transform, "Unity preset applied")
-S.fbx_global_scale = 0.5
+S.fbx_apply_scale_options = "FBX_SCALE_NONE"
 ok(S.target == "CUSTOM", "manual change -> Custom")
 S.target = "UNREAL"
-ok(S.fbx_global_scale == 1.0 and S.fbx_apply_scale_options == "FBX_SCALE_UNITS"
+ok(S.fbx_apply_scale_options == "FBX_SCALE_UNITS"
    and not S.fbx_bake_space_transform, "Unreal preset restores values")
 
 print("== 9. Custom properties")
@@ -205,11 +205,12 @@ bpy.ops.shipmesh.rescan()
 ok(any("> limit 1" in i.message for i in S.issues), "single file: 2 materials -> error")
 S.max_materials = 0
 
-print("== 10b. Scan with nothing selected keeps the set")
+print("== 10b. Scan with nothing selected takes all visible meshes")
 for o in C.view_layer.objects:
     o.select_set(False)
 bpy.ops.shipmesh.scan()
-ok(len(sfe.export_core.export_set(S, C)) == 5, "empty selection -> rescan of existing set")
+ok(set(sfe.export_core.export_set(S, C)) == set(sfe.export_core.visible_meshes(C)),
+   "empty selection -> all visible meshes")
 
 print("== 11. Draw panels")
 bpy.ops.shipmesh.rescan()

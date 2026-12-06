@@ -8,13 +8,14 @@ then everything temporary is deleted.
 """
 
 import os
+import re
 
 import bmesh
 import bpy
 from mathutils import Matrix
 
 from . import checks, materials
-from .checks import ERROR, INFO, SEVERITY_ORDER, Issue
+from .checks import CHECKS, ERROR, INFO, SEVERITY_ORDER, WARNING, Issue
 
 TMP_SUFFIX = "__shipmesh_tmp"
 
@@ -31,11 +32,13 @@ def get_selection(context):
 COLLISION_PREFIXES = ("UCX_", "UBX_", "USP_", "UCP_")
 
 
-def visible_meshes(context):
-    """All visible mesh objects of the view layer, without collision meshes."""
+def visible_meshes(context, include_high=False):
+    """All visible mesh objects of the view layer, without collision meshes and,
+    unless asked (Low/High mode), without *_high bake sources."""
     return [o for o in context.view_layer.objects
             if o is not None and o.type == "MESH" and o.visible_get()
-            and not o.name.upper().startswith(COLLISION_PREFIXES)]
+            and not o.name.upper().startswith(COLLISION_PREFIXES)
+            and (include_high or lh_split(o.name)[1] != "high")]
 
 
 def export_set(settings, context=None):
@@ -63,27 +66,118 @@ def resolve_folder(settings):
     return bpy.path.abspath(folder), ""
 
 
-def file_path(folder, name):
+CLASH_PREFIX = "Same file name"
+
+
+def fbx_basename(name):
+    """'SM_Crate.FBX ' -> 'SM_Crate.fbx' (characters unsafe in file names become '_')."""
     name = name.strip()
     if name.lower().endswith(".fbx"):
         name = name[:-4]
-    return os.path.join(folder, bpy.path.clean_name(name or "export") + ".fbx")
+    return bpy.path.clean_name(name or "export") + ".fbx"
+
+
+def file_path(folder, name):
+    return os.path.join(folder, fbx_basename(name))
+
+
+def object_file_name(obj):
+    """File name for 'FBX per object': the custom name stored on the object, or its name."""
+    return (getattr(obj, "shipmesh_fbx_name", "") or "").strip() or obj.name
+
+
+def name_conflicts(objects):
+    """{file name: [objects]} for every file more than one object would write.
+    Case-insensitive, because Windows treats Crate.fbx and crate.fbx as one file."""
+    groups = {}
+    for o in objects:
+        groups.setdefault(fbx_basename(object_file_name(o)).lower(), []).append(o)
+    return {name: objs for name, objs in groups.items() if len(objs) > 1}
+
+
+_LH_RE = re.compile(r"^(.*?)[_.\- ](low|high)$", re.IGNORECASE)
+HIGH_KEEP_CHECKS = {"geometry", "naming", "transforms", "modifiers"}  # a bake source needs nothing else
+HIGH_SKIP_CHECKS = set(CHECKS) - HIGH_KEEP_CHECKS
+HEAVY_CHECKS = {"uv_overlap", "non_manifold", "uv_zero_area", "loose", "uv_bounds"}
+LARGE_FACES = 1_000_000  # above this, the heavy checks are skipped (millions of faces froze Blender)
+
+
+def lh_split(name):
+    """'Blade_low' -> ('Blade', 'low'); 'Blade' -> ('Blade', None)."""
+    m = _LH_RE.match(name)
+    return (m.group(1), m.group(2).lower()) if m else (name, None)
+
+
+def lh_groups(objects):
+    """(lows, highs, others) by name suffix."""
+    lows, highs, others = [], [], []
+    for o in objects:
+        kind = lh_split(o.name)[1]
+        (lows if kind == "low" else highs if kind == "high" else others).append(o)
+    return lows, highs, others
+
+
+def lh_unpaired(objects):
+    """[(object, missing half)] for parts that have only a low or only a high."""
+    parts = {}
+    for o in objects:
+        part, kind = lh_split(o.name)
+        if kind:
+            parts.setdefault(part.lower(), {})[kind] = o
+    out = []
+    for halves in parts.values():
+        for have, missing in (("low", "high"), ("high", "low")):
+            if have in halves and missing not in halves:
+                out.append((halves[have], missing))
+    return out
 
 
 def export_jobs(context, settings, objects):
     """[(filepath, [objects])] or (None, error)."""
+    if settings.export_mode == "PER_OBJECT":
+        clash = name_conflicts(objects)
+        if clash:
+            objs = next(iter(clash.values()))
+            fname = fbx_basename(object_file_name(objs[0]))
+            return None, f"{CLASH_PREFIX} for {', '.join(o.name for o in objs)}: {fname}"
     folder, err = resolve_folder(settings)
     if folder is None:
         return None, err
     if not objects:
         return [], ""
     if settings.export_mode == "PER_OBJECT":
-        return [(file_path(folder, o.name), [o]) for o in objects], ""
+        return [(file_path(folder, object_file_name(o)), [o]) for o in objects], ""
+    if settings.export_mode == "LOW_HIGH":
+        lows, highs, _others = lh_groups(objects)
+        if not lows:
+            return None, "Low/High: name the low poly parts *_low (and the high poly *_high)"
+        base = default_stem(context, settings, lows)
+        jobs = [(file_path(folder, base + "_low"), lows)]
+        if highs:
+            jobs.append((file_path(folder, base + "_high"), highs))
+        return jobs, ""
+    return [(file_path(folder, default_stem(context, settings, objects)), list(objects))], ""
+
+
+def default_stem(context, settings, objects):
+    """'One FBX' file name without .fbx: the typed name, else the active object's name."""
     name = settings.file_name.strip()
     if not name:
         active = context.view_layer.objects.active
-        name = active.name if active in objects else objects[0].name
-    return [(file_path(folder, name), list(objects))], ""
+        name = active.name if active in objects else (objects[0].name if objects else "export")
+        if settings.export_mode == "LOW_HIGH":
+            name = lh_split(name)[0]
+    return fbx_basename(name)[:-4]
+
+
+def default_export_path(context, settings, objects):
+    """What the export file browser opens with: folder + name ('One FBX') or just the folder.
+    Without a usable folder (unsaved .blend, relative path) the browser keeps its own."""
+    folder, _err = resolve_folder(settings)
+    if settings.export_mode in ("PER_OBJECT", "LOW_HIGH"):
+        return folder or ""
+    name = default_stem(context, settings, objects) + ".fbx"
+    return os.path.join(folder, name) if folder else name
 
 
 # ---------------------------------------------------------------------------
@@ -101,7 +195,9 @@ def scan(context, settings, objects=None):
         settings.targets.add().obj = o
 
     for o in objects:
-        if o.mode == "EDIT":
+        # syncing Edit Mode data of a multi-million high poly is what stalls Blender;
+        # its quick checks (names, transforms) don't need it
+        if o.mode == "EDIT" and lh_split(o.name)[1] != "high":
             o.update_from_editmode()
 
     issues = []
@@ -115,10 +211,25 @@ def scan(context, settings, objects=None):
             issues.append(Issue(INFO, "modifiers", o.name,
                                 "Checker modifier ignored: " + ", ".join(m.name for m in ck)))
 
+    highs = {o for o in objects if lh_split(o.name)[1] == "high"}
+    if highs and settings.export_mode != "LOW_HIGH":
+        issues.append(Issue(WARNING, "low_high", "",
+                            f"{len(highs)} high poly object(s) in the export set - use Low/High mode or hide them"))
+    if settings.export_mode == "LOW_HIGH":
+        lows, _high_list, others = lh_groups(objects)
+        if not lows:
+            issues.append(Issue(ERROR, "low_high", "", "Low/High: no object named *_low"))
+        for o in others:
+            issues.append(Issue(WARNING, "low_high", o.name, "Not exported: name must end with _low or _high"))
+        for o, missing in lh_unpaired(objects):
+            issues.append(Issue(WARNING, "low_high", o.name, f"No {missing} poly for this part"))
+
     total_tris = 0
     with materials.suspend_checker_modifiers(objects, context.view_layer):
         depsgraph = context.evaluated_depsgraph_get()
-        usage, no_material = materials.gather_usage(objects, depsgraph)
+        mat_objects = ([o for o in objects if o not in highs]  # texture sets come from the low poly
+                       if settings.export_mode == "LOW_HIGH" else objects)
+        usage, no_material = materials.gather_usage(mat_objects, depsgraph)
         materials.sync_plan(settings, usage, target_key(objects), carry=same_set)
         materials.add_checker_faces(settings, usage, no_material)
         settings.nomat_faces = sum(no_material.values())
@@ -131,8 +242,17 @@ def scan(context, settings, objects=None):
             try:
                 md = checks.MeshData(me)
                 md.slot_materials = slot_mats
-                total_tris += md.tri_count
-                issues.extend(checks.run_checks(obj, md, settings, settings.checks))
+                skip = set()
+                if obj in highs:
+                    skip = HIGH_SKIP_CHECKS
+                elif len(me.polygons) > LARGE_FACES:
+                    skip = HEAVY_CHECKS
+                    issues.append(Issue(INFO, "performance", obj.name,
+                                        f"{len(me.polygons):,} faces - slow checks skipped (UV overlap, manifold...)"))
+                found = checks.run_checks(obj, md, settings, settings.checks, skip)
+                if obj not in highs or settings.export_mode != "LOW_HIGH":
+                    total_tris += md.tri_count
+                issues.extend(found)
             finally:
                 ev.to_mesh_clear()
 
@@ -253,7 +373,7 @@ def fbx_kwargs(settings):
     )
 
 
-def export_fbx(context, settings, objects, filepath, origin=None):
+def export_fbx(context, settings, objects, filepath, origin=None, fbx_overrides=None, triangulate=True):
     """Export `objects` to one file. origin: world point that becomes 0,0,0.
     Returns (ok: bool, message: str). Assumes Object Mode."""
     plan = materials.plan_dict(settings)
@@ -294,7 +414,7 @@ def export_fbx(context, settings, objects, filepath, origin=None):
                         cp[k] = obj[k]
                     except (TypeError, KeyError):
                         pass
-            if settings.triangulate:
+            if settings.triangulate and triangulate:
                 _add_triangulate(cp, settings)
             copies.append(cp)
 
@@ -307,7 +427,9 @@ def export_fbx(context, settings, objects, filepath, origin=None):
         context.view_layer.objects.active = copies[0]
 
         os.makedirs(os.path.dirname(filepath), exist_ok=True)
-        result = bpy.ops.export_scene.fbx(filepath=filepath, **fbx_kwargs(settings))
+        kwargs = fbx_kwargs(settings)
+        kwargs.update(fbx_overrides or {})
+        result = bpy.ops.export_scene.fbx(filepath=filepath, **kwargs)
         if "FINISHED" not in result:
             return False, "FBX exporter did not finish"
     except Exception as ex:  # noqa: BLE001 - report anything to the user
@@ -328,23 +450,30 @@ def export_fbx(context, settings, objects, filepath, origin=None):
     return True, f"{os.path.basename(filepath)}: {len(objects)} object(s), materials: {names}"
 
 
-def export_all(context, settings, objects):
-    """Run all export jobs. Returns (ok, message, files)."""
-    jobs, err = export_jobs(context, settings, objects)
+def export_all(context, settings, objects, jobs=None, fbx_overrides=None):
+    """Run all export jobs (or the given [(path, objects)]). Returns (ok, message, files)."""
     if jobs is None:
-        return False, err, []
+        jobs, err = export_jobs(context, settings, objects)
+        if jobs is None:
+            return False, err, []
     files = []
     msgs = []
+    shared_origin = None
+    if settings.to_origin and settings.export_mode == "LOW_HIGH":  # low and high must stay aligned
+        active = context.view_layer.objects.active
+        ref = active if active in objects else jobs[0][1][0]
+        shared_origin = ref.matrix_world.to_translation()
     for path, objs in jobs:
-        origin = None
-        if settings.to_origin:
-            if settings.export_mode == "PER_OBJECT":
+        origin = shared_origin
+        if settings.to_origin and shared_origin is None:
+            if len(objs) == 1:
                 ref = objs[0]
             else:
                 active = context.view_layer.objects.active
                 ref = active if active in objs else objs[0]
             origin = ref.matrix_world.to_translation()
-        ok, msg = export_fbx(context, settings, objs, path, origin)
+        is_high = settings.export_mode == "LOW_HIGH" and all(lh_split(o.name)[1] == "high" for o in objs)
+        ok, msg = export_fbx(context, settings, objs, path, origin, fbx_overrides, triangulate=not is_high)
         if not ok:
             return False, msg, files
         files.append(path)

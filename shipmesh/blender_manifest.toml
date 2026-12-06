@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "shipmesh"
-version = "0.6.2"
+version = "0.13.0"
 name = "ShipMesh"
 tagline = "Check & export game assets - materials, UV, mesh, naming, FBX"
 maintainer = "Maciej Stankiewicz"
@@ -14,4 +14,4 @@ license = ["SPDX:GPL-3.0-or-later"]
 tags = ["Import-Export", "Pipeline"]
 
 [permissions]
-files = "Write exported FBX files to disk"
+files = "Write FBX, Painter and ZBrush (GoZ) exchange files"
