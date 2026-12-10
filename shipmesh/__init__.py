@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ShipMesh",
     "author": "Maciej Stankiewicz",
-    "version": (0, 13, 0),
+    "version": (0, 14, 6),
     "blender": (3, 6, 0),
     "location": "3D Viewport > Sidebar (N) > ShipMesh",
     "description": "Check & export game assets: material review, mesh/UV checks, naming, FBX export",

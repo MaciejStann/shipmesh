@@ -18,7 +18,7 @@ import time
 import uuid
 
 APP = "painter"
-PLUGIN_VERSION = "0.10.19"  # bumped with every change; Blender updates the installed copy
+PLUGIN_VERSION = "0.14.4"  # bumped with every change; Blender updates the installed copy
 BUSY_TIMEOUT = 120  # seconds without a reload callback before the Link unblocks itself
 META_CONTEXT = "shipmesh_link"
 POLL_MS = 1000
@@ -249,7 +249,7 @@ class LinkCore:
             self.waiting = (path, msg)  # that project is still opening: hold it, no question
             return False
         if self.current_key() == key:
-            self.reload(mesh, key, msg.get("preserve_strokes", True))
+            self.reload(mesh, key, msg.get("preserve_strokes", True), msg.get("alternates") or [])
             return True
         if not self._needs_saving():  # nothing to lose: just open the new asset
             old = self.current_key() or "project"
@@ -283,7 +283,11 @@ class LinkCore:
             self._set_key(self.pending_key)
             self.pending_key = None
 
-    def reload(self, mesh, key, preserve=True):
+    def reload(self, mesh, key, preserve=True, alternates=(), main=None):
+        """Swap the mesh. With strokes kept, Painter wants the units of the FBX the project was
+        made from: try the mesh, then each alternate (other presets' units), then give up
+        stroke preservation on the main mesh."""
+        main = main or mesh
         p = self.api.project
         settings = p.MeshReloadingSettings(import_cameras=False, preserve_strokes=preserve,
                                            auto_unwrap_settings=None)
@@ -294,7 +298,23 @@ class LinkCore:
             self.busy = False
             if status == p.ReloadMeshStatus.SUCCESS:
                 self._set_key(key)
-                self.log(f"Mesh '{key}' updated")
+                note = "" if mesh == main else f" (units of {os.path.basename(mesh)}, as the project's FBX)"
+                self.log(f"Mesh '{key}' updated{note}" + ("" if preserve else
+                         " without stroke preservation (no units matched the project's FBX) - "
+                         "painting follows the UVs; check projected strokes"))
+            elif preserve and alternates:
+                self.reload(alternates[0], key, True, alternates[1:], main)
+            elif preserve:
+                # Without stroke preservation the mesh can come in at another size and projected
+                # strokes move: only on an explicit yes, never on its own.
+                if self.confirm(f"Painter will not swap in '{key}' with strokes kept: the project was made "
+                                "from an FBX with other units or scale.\n\nSwap it WITHOUT keeping strokes?\n"
+                                "Layers painted on UVs stay; projected strokes can move and the mesh can "
+                                "change size. Save the project first if unsure."):
+                    self.reload(main, key, preserve=False, main=main)
+                else:
+                    self.log(f"Mesh '{key}' was not updated: its units differ from the project's FBX. "
+                             "Export with the target the project was made with, or start a new project")
             else:
                 self.log(f"Mesh '{key}' was not updated (Painter refused it - see the Log window)")
 
@@ -312,7 +332,7 @@ class LinkCore:
         mesh, key = msg.get("mesh", ""), msg.get("key") or "asset"
         self._remember_sender(msg)
         if choice == "replace":
-            self.reload(mesh, key, msg.get("preserve_strokes", True))
+            self.reload(mesh, key, msg.get("preserve_strokes", True), msg.get("alternates") or [])
         elif choice == "new":
             p = self.api.project
             if not confirmed and p.needs_saving() and not self.confirm("The open project has unsaved changes. Close it anyway?"):
@@ -547,7 +567,8 @@ class LinkPlugin:
 
     def confirm(self, question):
         W = self.QtWidgets
-        return W.QMessageBox.question(None, "ShipMesh Link", question) == W.QMessageBox.StandardButton.Yes
+        B = W.QMessageBox.StandardButton
+        return W.QMessageBox.question(None, "ShipMesh Link", question, B.Yes | B.No, B.No) == B.Yes
 
     def shutdown(self):
         self.timer.stop()

@@ -92,6 +92,36 @@ core.busy_since -= plugin.BUSY_TIMEOUT + 1
 ok(core._ready() and not core.busy, "unblocked after the timeout")
 api.project.reload_mesh = orig
 
+print("== Project made from an Unreal export: the Unreal-units copy goes in, strokes kept")
+tries = []
+def unreal_project(path, settings, cb):
+    tries.append((os.path.basename(path), settings.kw.get("preserve_strokes")))
+    good = path.endswith(".unreal.fbx") or not settings.kw.get("preserve_strokes")
+    cb(api.project.ReloadMeshStatus.SUCCESS if good else api.project.ReloadMeshStatus.ERROR)
+api.project.reload_mesh = unreal_project
+bpy.ops.shipmesh.send_to_painter(); core.poll()
+ok(len(tries) == 3 and tries[1][0].endswith(".baked.fbx") and tries[2][0].endswith(".unreal.fbx") and tries[2][1] is True and not core.busy,
+   f"tried the main FBX, the scale-baked one, then the Unreal-units one with strokes kept: {tries}")
+
+print("== No units match -> retried without stroke preservation")
+tries = []
+def picky(path, settings, cb):
+    tries.append(settings.kw.get("preserve_strokes"))
+    cb(api.project.ReloadMeshStatus.SUCCESS if not settings.kw.get("preserve_strokes") else api.project.ReloadMeshStatus.ERROR)
+api.project.reload_mesh = picky
+bpy.ops.shipmesh.send_to_painter(); core.poll()
+ok(tries == [True] * 5 + [False] and not core.busy, f"main + 4 copies, then (after a yes) without: {tries}")
+tries = []
+core.confirm = lambda q: False
+bpy.ops.shipmesh.send_to_painter(); core.poll()
+ok(tries == [True] * 5 and "not updated" in logs[-1], f"answered no: mesh left as it was ({tries})")
+asked = []
+core.confirm = lambda q: asked.append(q) or True
+tries = []
+bpy.ops.shipmesh.send_to_painter(); core.poll()
+ok(asked and "WITHOUT keeping strokes" in asked[0] and tries[-1] is False, "asks before swapping without strokes")
+api.project.reload_mesh = orig
+
 print("== Painter: other asset while a project is open -> asks")
 bpy.ops.mesh.primitive_cube_add(location=(4, 0, 0)); saya = C.active_object; saya.name = "Saya"
 saya.data.materials.append(bpy.data.materials["M_Handle"])
@@ -278,6 +308,8 @@ ok(link_textures.is_directx_normal("A_Normal_DirectX.png") and not link_textures
    "DirectX normal detected")
 
 print("== Blocked by errors")
+for o in C.view_layer.objects: o.select_set(o == katana)  # the selection is what gets sent
+C.view_layer.objects.active = katana
 bad = katana.data.copy(); bad.materials.append(None)
 for i, p in enumerate(bad.polygons): p.material_index = 0 if i % 2 else 2   # some faces on an empty slot
 katana.data = bad

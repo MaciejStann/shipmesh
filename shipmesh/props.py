@@ -73,13 +73,30 @@ AXES = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
 TARGET_PRESETS = {
     "UNREAL": dict(fbx_apply_scale_options="FBX_SCALE_UNITS", fbx_bake_space_transform=False,
                    fbx_axis_forward="-Z", fbx_axis_up="Y",
-                   fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="FACE"),
+                   fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="FACE", bake_transform="SCALE", fbx_use_tspace=True),
     "UNITY": dict(fbx_apply_scale_options="FBX_SCALE_ALL", fbx_bake_space_transform=True,
                   fbx_axis_forward="-Z", fbx_axis_up="Y",
-                  fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="FACE"),
+                  fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="FACE", bake_transform="SCALE", fbx_use_tspace=True),
+    # Same FBX as ShipMesh Link's Send to Painter: a project made one way can reload a mesh
+    # exported the other way ("preserve strokes" refuses a change of units/scale).
+    "PAINTER": dict(fbx_apply_scale_options="FBX_SCALE_NONE", fbx_bake_space_transform=False,
+                    fbx_axis_forward="-Z", fbx_axis_up="Y",
+                    fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="FACE",
+                    bake_transform="NONE", fbx_use_tspace=False),  # like Blender's own export: Painter compares object scales
+    # Baking in Toolbag: same units as Painter, so low/high and the Painter project agree.
+    "MARMOSET": dict(fbx_apply_scale_options="FBX_SCALE_NONE", fbx_bake_space_transform=False,
+                     fbx_axis_forward="-Z", fbx_axis_up="Y",
+                     fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="FACE", bake_transform="SCALE", fbx_use_tspace=True),
+    # Same as Link > Send to Maya: true size in cm, scale 1 and no -90 X rotation on the objects.
+    "MAYA": dict(fbx_apply_scale_options="FBX_SCALE_NONE", fbx_bake_space_transform=True,
+                 fbx_axis_forward="-Z", fbx_axis_up="Y",
+                 fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="FACE", bake_transform="SCALE", fbx_use_tspace=True),
+    "GODOT": dict(fbx_apply_scale_options="FBX_SCALE_ALL", fbx_bake_space_transform=True,
+                  fbx_axis_forward="-Z", fbx_axis_up="Y",
+                  fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="FACE", bake_transform="SCALE", fbx_use_tspace=True),
     "GENERIC": dict(fbx_apply_scale_options="FBX_SCALE_NONE", fbx_bake_space_transform=False,
                     fbx_axis_forward="-Z", fbx_axis_up="Y",
-                    fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="OFF"),
+                    fbx_apply_unit_scale=True, fbx_use_space_transform=True, smoothing="OFF", bake_transform="NONE", fbx_use_tspace=False),
 }
 _applying_preset = False
 
@@ -116,13 +133,18 @@ class SHIPMESH_Settings(PropertyGroup):
                                description="Export folder ('//' = next to the .blend)")
     file_name: StringProperty(name="File", default="",
                               description="FBX file name. Empty = active object name")
-    target: EnumProperty(name="Target", default="UNREAL", update=_target_update, items=[
+    target: EnumProperty(name="Target", default="PAINTER", update=_target_update, items=[
         ("UNREAL", "Unreal", "FBX Units Scale, Y up / -Z forward, face smoothing"),
         ("UNITY", "Unity", "FBX All scale + Apply Transform (no -90 X rotation)"),
+        ("GODOT", "Godot", "Metres, Y up, transforms applied (scale 1, no -90 X rotation)"),
+        ("MAYA", "Maya", "Same as Link > Send to Maya: true size in cm, scale 1, no -90 X rotation"),
+        ("MARMOSET", "Marmoset Toolbag", "For baking: same units as Substance Painter"),
+        ("PAINTER", "Substance Painter", "Same as Blender's own FBX export and Link > Send to Painter, so a "
+                                         "Painter project can swap in this mesh with strokes kept"),
         ("GENERIC", "Generic", "Blender defaults"),
         ("CUSTOM", "Custom", "FBX Options changed by hand"),
     ])
-    bake_transform: EnumProperty(name="Bake", default="SCALE", items=[
+    bake_transform: EnumProperty(name="Bake", default="NONE", items=[
         ("NONE", "Nothing", "Object transforms go to the FBX as they are"),
         ("SCALE", "Scale", "Bake scale into the mesh of the export copy (FBX gets scale 1)"),
         ("ROT_SCALE", "Rotation + Scale", "Bake rotation and scale into the export copy"),
@@ -147,7 +169,7 @@ class SHIPMESH_Settings(PropertyGroup):
                                     soft_min=0.01, soft_max=100.0, precision=3,
                                     description="Export scale (e.g. 100 for a scene modeled 100x too small, "
                                                 "0.01 for the opposite)")
-    fbx_apply_scale_options: EnumProperty(name="Apply Scalings", default="FBX_SCALE_UNITS", update=_custom,
+    fbx_apply_scale_options: EnumProperty(name="Apply Scalings", default="FBX_SCALE_NONE", update=_custom,
                                           items=[
         ("FBX_SCALE_NONE", "All Local", "Custom scale and units scale to each object's transform"),
         ("FBX_SCALE_UNITS", "FBX Units Scale", "Units scale in FBX units, custom scale to transforms"),
@@ -170,7 +192,7 @@ class SHIPMESH_Settings(PropertyGroup):
     ])
     fbx_use_mesh_edges: BoolProperty(name="Loose Edges", default=False,
                                      description="Export loose edges as two-vertex polygons")
-    fbx_use_tspace: BoolProperty(name="Tangent Space", default=True,
+    fbx_use_tspace: BoolProperty(name="Tangent Space", default=False,
                                  description="Write tangents/binormals (needs Triangulate)")
     fbx_colors_type: EnumProperty(name="Vertex Colors", default="SRGB", items=[
         ("NONE", "None", "No vertex colors"),

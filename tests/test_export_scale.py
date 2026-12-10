@@ -25,6 +25,19 @@ S.fbx_axis_up = "Z"
 ok(S.target == "CUSTOM", "other FBX options still switch Target to Custom")
 S.target = "UNREAL"
 
+print("== Substance Painter target = the same FBX units as Link > Send to Painter")
+from shipmesh import link_blender
+S.target = "PAINTER"
+kw = export_core.fbx_kwargs(S)
+for k in ("apply_scale_options", "axis_forward", "axis_up", "apply_unit_scale", "bake_space_transform"):
+    ok(kw[k] == link_blender.PAINTER_FBX[k], f"{k}: {kw[k]}")
+for t in ("MAYA", "GODOT", "MARMOSET", "UNITY", "GENERIC", "UNREAL"):
+    S.target = t
+    ok(S.target == t and export_core.fbx_kwargs(S)["axis_up"] == "Y", f"preset {t} applies and stays")
+S.target = "MAYA"
+ok(export_core.fbx_kwargs(S)["bake_space_transform"] is True, "Maya: clean transforms, as the Maya Link")
+S.target = "UNREAL"
+
 print("== Panel")
 bpy.ops.mesh.primitive_cube_add()
 cube = C.active_object

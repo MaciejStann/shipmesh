@@ -227,6 +227,25 @@ ok("FBXExportSkins -v true" in calls and 'FBXProperty "Export|IncludeGrp|Animati
 ok(("select", (["Tsuba_low_001"],), {"replace": True}) in calls and ("select", (["|old_sel"],), {"replace": True}) in calls,
    "selection restored after export")
 
+print("== Starting Maya: started once, otherwise a reason")
+import subprocess as _sp
+started = []
+real_popen = link_maya.subprocess.Popen
+link_maya.subprocess.Popen = lambda *a, **k: started.append(a)
+link.write_status("maya", {"closed": True})
+link_maya.maya_running = lambda: False
+link_maya.maya_executable = lambda: "C:/Program Files/Autodesk/Maya2027/bin/maya.exe"
+link_maya._launched[0] = 0.0
+ok(link_maya.launch_if_needed() == (True, "starting Maya") and len(started) == 1, "closed Maya -> started")
+ok(link_maya.launch_if_needed() == (False, "Maya is starting") and len(started) == 1, "second click: no second Maya")
+link_maya._launched[0] = 0.0
+link_maya.maya_executable = lambda: ""
+ok("maya.exe not found" in link_maya.launch_if_needed()[1], "no maya.exe -> says so")
+link_maya.maya_running = lambda: True
+ok("does not answer" in link_maya.launch_if_needed()[1], "running without the plugin -> says so")
+link_maya.subprocess.Popen = real_popen
+plugin.write_status("maya", {"plugin": plugin.PLUGIN_VERSION})
+
 print("== Panel")
 draw_all([c for c in sfe.ui.classes if c.__name__ in ("SHIPMESH_PT_link", "SHIPMESH_PT_link_maya")], C, ok)
 

@@ -4,7 +4,7 @@ from bpy.types import Panel
 from . import export_core, link, link_blender, link_maya, materials, naming, zbrush_link
 from .checks import CHECKS
 
-VERSION = "0.13.0"  # keep in sync with __init__.bl_info and blender_manifest.toml
+VERSION = "0.14.6"  # keep in sync with __init__.bl_info and blender_manifest.toml
 SEV_ICON = {"ERROR": "CANCEL", "WARNING": "ERROR", "INFO": "INFO"}
 MAX_ISSUE_ROWS = 40
 _HAS_PLACEHOLDER = "placeholder" in bpy.types.UILayout.bl_rna.functions["prop"].parameters
@@ -538,7 +538,7 @@ class SHIPMESH_PT_zbrush(_AppPanel, Panel):
     bl_label = "ZBrush"
 
     def draw_header_preset(self, context):
-        _status(self.layout, zbrush_link.goz_installed())
+        _status(self.layout, zbrush_link.state["running"])  # same meaning as Painter / Maya: app is open
 
     def draw(self, context):
         layout = self.layout

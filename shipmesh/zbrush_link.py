@@ -28,7 +28,16 @@ APP_NAME = "Blender"
 TO_GOZ = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
 FROM_GOZ = TO_GOZ.inverted()
 
-state = {"last": "", "list_mtime": None, "own_mtime": None}
+state = {"last": "", "list_mtime": None, "own_mtime": None, "running": False, "checked": 0.0}
+
+
+def running_cached(max_age=5.0):
+    """For the panel header: is ZBrush open (Windows task list, at most every few seconds)."""
+    now = time.time()
+    if now - state["checked"] > max_age:
+        state["checked"] = now
+        state["running"] = bool(zbrush_running())
+    return state["running"]
 
 
 def log(text):
@@ -146,7 +155,10 @@ def mesh_to_goz(obj, send=("uv", "groups", "polypaint")):
 
     groups, mapping = None, {}
     slots = [s.material.name if s.material else "" for s in obj.material_slots]
-    if slots and "groups" in send:
+    fs = bm.faces.layers.int.get(FACE_SETS)  # face sets ride along through the n-gon split
+    if "groups" in send and fs is not None and len({x for x in slots if x}) <= 1:
+        groups = np.clip(np.array([f[fs] for f in bm.faces], dtype=np.int64), 1, 65535).astype(np.uint16)
+    elif slots and "groups" in send:
         used, ids = set(), []
         for name in slots:
             ids.append(_group_id(name or "none", used))
@@ -154,7 +166,11 @@ def mesh_to_goz(obj, send=("uv", "groups", "polypaint")):
         mapping = {str(gid): name for gid, name in zip(ids, slots) if name}
 
     polypaint = None
-    col = obj.data.color_attributes.active_color if "polypaint" in send else None
+    col = None
+    if "polypaint" in send:
+        wanted = material_color_name(obj)  # what the material shows is what ZBrush should get
+        col = obj.data.color_attributes.get(wanted) if wanted else None
+        col = col or obj.data.color_attributes.active_color
     if col is not None and len(col.data):
         key = "color_srgb" if hasattr(col.data[0], "color_srgb") else "color"
         data = np.zeros(len(col.data) * 4, dtype=np.float32)
@@ -173,6 +189,45 @@ def mesh_to_goz(obj, send=("uv", "groups", "polypaint")):
     return goz.GoZMesh(safe_name(obj.get(KEY_PROP) or obj.name), verts, faces, uvs, groups, polypaint), mapping
 
 
+def zbrush_import_script():
+    return os.path.join(os.path.dirname(__file__), "companions", "zbrush", "GoB_Import.zsc")
+
+
+def zbrush_exe():
+    """ZBrush.exe as GoZ knows it (GoZBrush/GoZ_Config.txt), else the usual install folders."""
+    try:
+        with open(os.path.join(gozbrush_dir(), "GoZ_Config.txt"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.match(r'\s*PATH\s*=\s*"?([^"\r\n]+)"?', line)
+                if m and os.path.isfile(m.group(1).strip()):
+                    return m.group(1).strip()
+    except OSError:
+        pass
+    if os.name == "nt":
+        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),):
+            try:
+                dirs = sorted((d for d in os.listdir(base) if "zbrush" in d.lower()), reverse=True)
+            except OSError:
+                continue
+            for d in dirs:
+                exe = os.path.join(base, d, "ZBrush.exe")
+                if os.path.isfile(exe):
+                    return exe
+    return ""
+
+
+def write_script_vars(folder):
+    """GoB_variables.zvr: the settings the import script reads (ZBrush's variable file format)."""
+    def item(text):
+        return b"\x00S" + text.encode("utf-8")
+    data = (b"\xe9\x03\x00\x00" + bytes([7]) + b"\x00\x00" + item(".GoZ") + item(".bmp") + item("_diff")
+            + item("_norm") + item("_disp") + item("ShipMesh") + item(folder) + b"\x00")
+    tmp = os.path.join(folder, "GoB_variables.zvr.tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, os.path.join(folder, "GoB_variables.zvr"))
+
+
 def gozbrush_exe():
     for exe in ("GoZBrushFromApp.exe", "GoZBrushFromApp.app"):
         path = os.path.join(gozbrush_dir(), exe)
@@ -188,7 +243,7 @@ def send(objects, what=("uv", "groups", "polypaint")):
         return False, "Nothing to send - select mesh objects"
     if not goz_installed():
         return False, f"GoZ not found ({gozbrush_dir()}) - start ZBrush once so it installs GoZ"
-    folder = project_dir()
+    folder = project_dir().replace("\\", "/").rstrip("/") + "/"
     os.makedirs(folder, exist_ok=True)
     ensure_blender_app()
     paths, names, notes = [], set(), []
@@ -199,9 +254,12 @@ def send(objects, what=("uv", "groups", "polypaint")):
             gm.name = f"{base}_{i}"
             i += 1
         names.add(gm.name)
-        stem = os.path.join(folder, gm.name).replace("\\", "/")
+        stem = folder + gm.name
         goz.write(stem + ".GoZ", gm)
-        _write_text(stem + ".ztn", stem)
+        # An EMPTY .ztn = "new object": ZBrush adds it to the tool you are in (GoZ_Config
+        # IMPORT_AS_SUBTOOL). ZBrush itself writes the path of a saved ZTool there; with a path,
+        # ZBrush switches to that tool and hunts its SubTools for the name - forever, if absent.
+        _write_text(stem + ".ztn", "")
         obj[KEY_PROP] = gm.name
         obj[GROUPS_PROP] = mapping
         paths.append(stem)
@@ -210,16 +268,30 @@ def send(objects, what=("uv", "groups", "polypaint")):
     _write_text(object_list_path(), "\n".join(paths) + "\n")
     _write_text(os.path.join(gozbrush_dir(), "GoZ_Application.txt"), APP_NAME)
     state["own_mtime"] = state["list_mtime"] = _mtime(object_list_path())
-    exe = gozbrush_exe()
-    if exe:
-        _launch(exe)
+    zb, script = zbrush_exe(), zbrush_import_script()
+    if zb and os.path.isfile(script):
+        # As GoB does: ZBrush.exe + an import ZScript. A running ZBrush gets the script, imports
+        # into the tool you are in and updates SubTools of the same name; a closed one starts.
+        write_script_vars(folder)
+        _launch_zbrush(zb, script)
+    elif gozbrush_exe():
+        _launch(gozbrush_exe())
+        notes.append("ZBrush.exe not found - GoZ adds the objects as new SubTools")
     else:
-        notes.append("GoZBrushFromApp not found - in ZBrush use GoZ > Import")
+        notes.append("ZBrush not found - in ZBrush use GoZ > Import")
     msg = f"Sent {len(paths)} object(s) to ZBrush: {', '.join(os.path.basename(p) for p in paths)}"
     if notes:
         msg += " (" + "; ".join(notes) + ")"
     log(msg)
     return True, msg
+
+
+def _launch_zbrush(exe, script):
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", "-a", exe, script])
+    else:
+        subprocess.Popen([exe, script], cwd=os.path.dirname(exe),
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _launch(exe):
@@ -272,6 +344,44 @@ def find_target(name):
     return o if o is not None and o.type == "MESH" else None
 
 
+FACE_SETS = ".sculpt_face_set"  # Blender's polygroups: shown in Sculpt Mode, kept for the way back
+
+
+def _old_pg(obj):
+    """Per-polygroup materials made by ShipMesh before 0.14.1 (<object>_PG<n>)."""
+    return re.compile(re.escape(obj.name) + r"_PG\d+(\.\d{3})?$")
+
+
+def apply_polygroups(obj, me, groups, mapping):
+    """Polygroups become face sets. Materials follow only groups that came from Blender
+    materials (the send's mapping); everything else keeps the object's own material,
+    instead of one new material per polygroup. Returns notes."""
+    pg = _old_pg(obj)
+    mats = [m for m in me.materials if m is not None and not pg.match(m.name)]
+    if not mats:
+        mats = [bpy.data.materials.get(obj.name) or bpy.data.materials.new(obj.name)]
+    idx = None
+    if groups is not None and len(groups) == len(me.polygons):
+        attr = me.attributes.get(FACE_SETS) or me.attributes.new(FACE_SETS, "INT", "FACE")
+        attr.data.foreach_set("value", groups.astype(np.int32))
+        slot = {}
+        for gid in set(groups.tolist()):
+            m = bpy.data.materials.get(mapping.get(str(gid), "")) if mapping else None
+            if m is not None:
+                if m not in mats:
+                    mats.append(m)
+                slot[gid] = mats.index(m)
+        idx = np.array([slot.get(g, 0) for g in groups.tolist()], dtype=np.int32)
+    me.materials.clear()
+    for m in mats:
+        me.materials.append(m)
+    if idx is not None:
+        me.polygons.foreach_set("material_index", idx)
+    for m in [m for m in bpy.data.materials if pg.match(m.name) and m.users == 0]:
+        bpy.data.materials.remove(m)  # leftovers of older versions
+    return []
+
+
 def _material_for_group(obj, gid, mapping, made):
     name = mapping.get(str(gid))
     mat = bpy.data.materials.get(name) if name else None
@@ -285,7 +395,40 @@ def _material_for_group(obj, gid, mapping, made):
     return mat
 
 
-def build_mesh(gm, matrix_world, take=("uv", "polypaint")):
+def material_color_name(obj):
+    """The colour attribute the object's materials read (Color Attribute / Attribute nodes)."""
+    for slot in obj.material_slots:
+        mat = slot.material
+        if not mat or not mat.use_nodes or not mat.node_tree:
+            continue
+        for n in mat.node_tree.nodes:
+            if n.type == "VERTEX_COLOR" and n.layer_name:
+                return n.layer_name
+            if n.type == "ATTRIBUTE" and n.attribute_name and n.attribute_type in {"GEOMETRY", "INSTANCER"} \
+                    and n.attribute_name not in {"UVMap"}:
+                if n.attribute_name in obj.data.color_attributes:
+                    return n.attribute_name
+    return None
+
+
+def _copy_color_attrs(src, dst, skip=()):
+    """Colour attributes of the old mesh, where the topology still fits them."""
+    for a in src.color_attributes:
+        if a.name in skip or a.name in dst.color_attributes:
+            continue
+        size = {"POINT": len(dst.vertices), "CORNER": len(dst.loops)}.get(a.domain)
+        if size is None or size != len(a.data):
+            continue
+        key = "color_srgb" if a.data_type == "BYTE_COLOR" and len(a.data) and hasattr(a.data[0], "color_srgb") else "color"
+        buf = np.zeros(len(a.data) * 4, dtype=np.float32)
+        a.data.foreach_get(key, buf)
+        b = dst.color_attributes.new(a.name, a.data_type, a.domain)
+        b.data.foreach_set(key, buf)
+
+
+def build_mesh(gm, matrix_world, take=("uv", "polypaint"), like=None, wanted_color=None):
+    """`like`: the mesh this one replaces - its UV map and colour attribute names are kept,
+    because materials (UV Map, Color Attribute nodes) look them up by name."""
     """bpy mesh from a GoZMesh, in the object's local space (array calls: sculpts have millions of faces)."""
     m = np.array(matrix_world.inverted() @ FROM_GOZ, dtype=np.float64)
     verts = gm.verts.astype(np.float64) @ m[:3, :3].T + m[:3, 3]
@@ -305,18 +448,32 @@ def build_mesh(gm, matrix_world, take=("uv", "polypaint")):
         me.polygons.foreach_set("loop_total", sizes.astype(np.int32))
     me.update(calc_edges=True)
     if "uv" in take and gm.uvs is not None and len(gm.uvs) == len(sizes):
-        uv = me.uv_layers.new(name="UVMap")
+        uv_name = like.uv_layers.active.name if like is not None and like.uv_layers.active else "UVMap"
+        uv = me.uv_layers.new(name=uv_name)
         coords = gm.uvs[np.arange(4)[None, :] < sizes[:, None]].astype(np.float32)
         coords[:, 1] = 1.0 - coords[:, 1]  # GoZ V points down
         uv.data.foreach_set("uv", coords.ravel())
+    old_col = like.color_attributes.active_color if like is not None else None
+    col_name = wanted_color or (old_col.name if old_col is not None else "Polypaint")
+    if wanted_color and old_col is None:
+        old_col = True  # the material asks for colour: write it even if it was never painted
     if "polypaint" in take and gm.polypaint is not None and len(gm.polypaint) == len(verts):
-        if (gm.polypaint != 255).any():  # all white = never painted
-            attr = me.color_attributes.new("Polypaint", "BYTE_COLOR", "POINT")
+        # The object had colours (sent as polypaint): they come back under the same name.
+        # Without any: only real paint makes a new attribute (all white = never painted).
+        if old_col is not None or (gm.polypaint != 255).any():
+            attr = me.color_attributes.new(col_name, "BYTE_COLOR", "POINT")
             rgba = np.ones((len(verts), 4), dtype=np.float32)
             rgba[:, :3] = gm.polypaint / 255.0
             key = "color_srgb" if hasattr(attr.data[0], "color_srgb") else "color"
             attr.data.foreach_set(key, rgba.ravel())
             me.color_attributes.active_color = attr
+    if like is not None:
+        written = {col_name} if me.color_attributes.get(col_name) is not None else set()
+        stale = {"Polypaint"} if written and col_name != "Polypaint" else set()  # an older import's name
+        _copy_color_attrs(like, me, skip=written | stale)  # the rest, when the vertex / corner count still matches
+        if me.color_attributes.get(col_name) is not None:
+            me.color_attributes.active_color = me.color_attributes[col_name]
+            me.color_attributes.render_color_index = me.color_attributes.active_color_index
     me.validate()
     me.update()
     return me
@@ -342,7 +499,7 @@ def receive_file(path, take=("uv", "groups", "polypaint", "maps")):
     else:
         old = obj.data
         smooth = bool(len(old.polygons)) and old.polygons[0].use_smooth
-        me = build_mesh(gm, obj.matrix_world, take)
+        me = build_mesh(gm, obj.matrix_world, take, like=old, wanted_color=material_color_name(obj))
         for m in old.materials:  # keep the slots; polygroups are mapped onto them below
             me.materials.append(m)
         obj.data = me
@@ -352,23 +509,7 @@ def receive_file(path, take=("uv", "groups", "polypaint", "maps")):
             bpy.data.meshes.remove(old)
         verb = "updated"
     mapping = dict(obj.get(GROUPS_PROP) or {})
-    single = gm.groups is not None and len(set(gm.groups.tolist())) == 1 and not mapping
-    if single and verb == "updated" and me.materials:
-        pass  # one polygroup and nothing to map: keep the object's own material
-    elif single:
-        mat = bpy.data.materials.get(obj.name) or bpy.data.materials.new(obj.name)
-        me.materials.append(mat)
-    elif gm.groups is not None and len(gm.groups) == len(me.polygons):
-        made, slot_of = {}, {}
-        for gid in sorted(set(gm.groups.tolist())):
-            mat = _material_for_group(obj, gid, mapping, made)
-            if mat.name not in [m.name for m in me.materials if m]:
-                me.materials.append(mat)
-            slot_of[gid] = [m.name if m else "" for m in me.materials].index(mat.name)
-        idx = np.array([slot_of[g] for g in gm.groups.tolist()], dtype=np.int32)
-        me.polygons.foreach_set("material_index", idx)
-        if made:
-            notes.append(f"{len(made)} new polygroup material(s)")
+    notes += apply_polygroups(obj, me, gm.groups, mapping)
     maps = {k: v for k, v in gm.maps.items() if v and os.path.isfile(v)} if "maps" in take else {}
     if maps:
         notes.append(wire_maps(obj, maps))

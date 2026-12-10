@@ -88,6 +88,7 @@ cube.data.materials.append(bpy.data.materials.new("M_Iron"))
 cube.data.materials.append(bpy.data.materials.new("M_Gold"))
 for i, f in enumerate(cube.data.polygons): f.material_index = i % 2
 bpy.ops.object.mode_set(mode="EDIT"); bpy.ops.uv.smart_project(); bpy.ops.object.mode_set(mode="OBJECT")
+cube.data.uv_layers.active.name = "UVChannel_1"                  # materials look UVs up by name
 col = cube.data.color_attributes.new("Col", "BYTE_COLOR", "POINT")
 col.data.foreach_set("color", [1.0, 0.0, 0.0, 1.0] * len(cube.data.vertices))
 cube.data.color_attributes.active_color = col
@@ -100,7 +101,7 @@ res = bpy.ops.shipmesh.send_to_zbrush()
 name = cube.get(zbrush_link.KEY_PROP)
 ok(res == {"FINISHED"} and name == "Tsuba_low_001", f"sent under a ZBrush-safe name: {name}")
 gfile = PROJ + name + ".GoZ"
-ok(os.path.isfile(gfile) and open(PROJ + name + ".ztn").read() == PROJ + name, "GoZ + ztn in the GoZ project")
+ok(os.path.isfile(gfile) and open(PROJ + name + ".ztn").read() == "", "GoZ + EMPTY ztn (ZBrush adds it to the current tool)")
 ok(open(os.path.join(GB, "GoZ_ObjectList.txt")).read().strip() == PROJ + name, "object list")
 ok(open(os.path.join(GB, "GoZ_Application.txt")).read() == "Blender" and launched, "GoZBrushFromApp started")
 ok(os.path.isfile(os.path.join(PIXO, "GoZApps", "Blender", "GoZ_Info.txt")), "Blender registered as a GoZ app")
@@ -130,8 +131,16 @@ w = np.array([tuple(cube.matrix_world @ v.co) for v in cube.data.vertices])
 ok(np.allclose(w[:, 2], world[:, 2] + 0.5, atol=1e-5), "sculpt arrives in place, moved up")
 names = [m.name for m in cube.data.materials]
 ok("M_Iron" in names and "M_Gold" in names, f"polygroups back to the same materials: {names}")
-ok(any("PG777" in n for n in names), "new polygroup -> new material")
-ok(cube.data.uv_layers and cube.data.color_attributes.get("Polypaint") is not None, "UVs + polypaint")
+ok(not any("PG" in n for n in names) and len(names) == 2, f"new polygroup: no new material ({names})")
+fsa = cube.data.attributes.get(".sculpt_face_set")
+fsv = [d.value for d in fsa.data] if fsa else []
+ok(fsa is not None and 777 in fsv and len(set(fsv)) == 3, "polygroups kept as face sets (Sculpt Mode)")
+col_back = cube.data.color_attributes.get("Col")
+ok(cube.data.uv_layers.active and cube.data.uv_layers.active.name == "UVChannel_1", "UV map keeps its name")
+ok(col_back is not None and cube.data.color_attributes.get("Polypaint") is None
+   and cube.data.color_attributes.active_color.name == "Col", "polypaint back into 'Col' (Color Attribute nodes keep working)")
+ok(col_back is not None and abs(col_back.data[0].color_srgb[1] - 1.0) < 0.01 and col_back.data[0].color_srgb[0] < 0.01,
+   "with ZBrush's colour (green)")
 ok(cube.modifiers.get("Bevel") is not None, "modifiers kept")
 ok("updated 'Tsuba low.001'" in link_blender.state["last"], link_blender.state["last"])
 
@@ -139,8 +148,23 @@ print("== Take options: polypaint not taken when unticked")
 C.scene.sfe.zb_take = {"uv", "groups"}
 zbrush_file(gfile, name, sculpt, sent.faces, groups, rgb=[(0, 0, 255)] * len(sculpt), uvs=sent.uvs)
 zbrush_sends([name]); link_blender.poll()
-ok(cube.data.color_attributes.get("Polypaint") is None, "no Polypaint attribute")
+ok(cube.data.color_attributes.get("Polypaint") is None and cube.data.color_attributes.get("Col") is not None,
+   "polypaint not taken: the object's own 'Col' is kept (same vertex count)")
 C.scene.sfe.zb_take = {"uv", "groups", "polypaint", "maps"}
+
+print("== Older version's per-polygroup materials are cleaned up; one material + face sets go back as polygroups")
+bpy.ops.mesh.primitive_cube_add(location=(0, 9, 0)); koi = C.active_object; koi.name = "Koiguchi_high"
+base_mat = bpy.data.materials.new("Koiguchi_high"); koi.data.materials.append(base_mat)
+for g in (10, 15):
+    m = bpy.data.materials.new(f"Koiguchi_high_PG{g}"); koi.data.materials.append(m)
+for i, f in enumerate(koi.data.polygons): f.material_index = i % 3
+kgm, _ = zbrush_link.mesh_to_goz(koi)
+zbrush_file(PROJ + "Koiguchi_high.GoZ", "Koiguchi_high", kgm.verts, kgm.faces, [10, 10, 15, 15, 20, 25])
+zbrush_sends(["Koiguchi_high"]); link_blender.poll()
+ok([m.name for m in koi.data.materials] == ["Koiguchi_high"] and not any("Koiguchi_high_PG" in m.name for m in bpy.data.materials),
+   f"one material left: {[m.name for m in koi.data.materials]}")
+back, _ = zbrush_link.mesh_to_goz(koi)
+ok(back.groups is not None and sorted(set(back.groups.tolist())) == [10, 15, 20, 25], "face sets go back to ZBrush as its polygroups")
 
 print("== One polygroup, nothing to map (e.g. sent with GoB before) -> the object's material stays")
 bpy.ops.mesh.primitive_plane_add(); pl = C.active_object; pl.name = "Plate"
@@ -194,6 +218,41 @@ t = time.time(); zbrush_sends(["Big"]); link_blender.poll(); dt = time.time() - 
 big = bpy.data.objects.get("Big")
 ok(big is not None and len(big.data.polygons) == len(faces), f"{len(faces)} faces imported")
 ok(dt < 10, f"in {dt:.1f}s")
+
+print("== Black after an earlier import: the material reads 'Col', the mesh has 'Polypaint'")
+cube.data.color_attributes["Col"].name = "Polypaint"
+mat = bpy.data.materials["M_Iron"]; mat.use_nodes = True
+vc = mat.node_tree.nodes.new("ShaderNodeVertexColor"); vc.layer_name = "Col"
+gm3, _ = zbrush_link.mesh_to_goz(cube)
+ok(gm3.polypaint is not None, "sent: the colour the mesh has")
+zbrush_file(gfile, name, sculpt, sent.faces, groups, rgb=[(255, 128, 0)] * len(sculpt), uvs=sent.uvs)
+zbrush_sends([name]); link_blender.poll()
+cb = cube.data.color_attributes.get("Col")
+ok(cb is not None and cube.data.color_attributes.get("Polypaint") is None and abs(cb.data[0].color_srgb[1] - 0.5) < 0.02,
+   "back under 'Col', which the material's Color Attribute node reads; old 'Polypaint' gone")
+
+print("== ZBrush running: started with the import script (into the current tool, same names updated)")
+fake_zb = os.path.join(PIXO, "ZBrush.exe"); open(fake_zb, "w").close()
+open(os.path.join(GB, "GoZ_Config.txt"), "w").write(f'PATH = "{fake_zb}"\r\nIMPORT_AS_SUBTOOL = TRUE\r\n')
+calls = []
+zbrush_link._launch_zbrush = lambda exe, script: calls.append((exe, script))
+for o in C.view_layer.objects: o.select_set(o == cube)
+bpy.ops.shipmesh.send_to_zbrush()
+ok(calls and calls[-1][0] == fake_zb and calls[-1][1].endswith("GoB_Import.zsc") and os.path.isfile(calls[-1][1]),
+   "ZBrush.exe + GoB_Import.zsc")
+zvr = open(PROJ + "GoB_variables.zvr", "rb").read()
+ok(zvr.startswith(b"\xe9\x03\x00\x00\x07\x00\x00\x00S.GoZ\x00S.bmp") and zvr.endswith(b"\x00S" + PROJ.encode() + b"\x00"),
+   "script settings: .GoZ, project path with trailing slash")
+lines = open(os.path.join(GB, "GoZ_ObjectList.txt")).read().splitlines()
+ok(all(l.startswith(PROJ) and "\\" not in l for l in lines), "object list lines = project path + name")
+
+print("== A ztn left by ZBrush (path of a saved ZTool) is cleared")
+open(PROJ + "Other.ztn", "w").write(PROJ + "SomeTool")
+bpy.ops.mesh.primitive_cube_add(location=(9, 9, 9)); oth = C.active_object; oth.name = "Other"
+for o in C.view_layer.objects: o.select_set(o == oth)
+C.view_layer.objects.active = oth
+bpy.ops.shipmesh.send_to_zbrush()
+ok(open(PROJ + "Other.ztn").read() == "", "empty ztn: ZBrush adds it to the current tool, no tool switch")
 
 print("== Panel")
 draw_all([c for c in sfe.ui.classes if c.__name__ == "SHIPMESH_PT_zbrush"], C, ok)

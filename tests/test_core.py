@@ -18,6 +18,7 @@ sfe.register()
 
 C = bpy.context
 S = C.scene.sfe
+S.target = "UNREAL"  # bakes scale (Painter/Generic keep it as Blender does)
 OUT = tempfile.mkdtemp()
 FAIL = []
 

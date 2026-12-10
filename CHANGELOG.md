@@ -2,6 +2,64 @@
 
 All notable changes to ShipMesh. Versions follow `MAJOR.MINOR.PATCH`; the download for each is on the [Releases](https://github.com/MaciejStann/shipmesh/releases) page.
 
+## 0.14.6 - 2026-12-08
+
+- Substance Painter target and Link > Send to Painter no longer write tangents and binormals, as Blender's own FBX export. Painter computes its own, and stops warning about recomputed tangents.
+
+## 0.14.5 - 2026-12-08
+
+- **Fix: Export and Link > Send to Painter sent the objects of an older Scan, not the selection.** One small part went out under the whole asset's name, so Painter refused it ("units and/or scales do not match") or, without stroke preservation, swapped the whole model for that part. What is selected now is what goes out, as in File > Export > FBX; selections made by ShipMesh itself (select by material) keep the scanned set.
+- Link > Send to Painter asks first when the asset name in Painter was made from other objects.
+
+## 0.14.4 - 2026-12-08
+
+- **Fix: Painter refused meshes from ShipMesh but took Blender's own FBX export** ("units and/or scales do not match"). ShipMesh baked object scale into the mesh; Blender keeps it on the object. The *Substance Painter* target and Link > Send to Painter now write the same transforms as Blender's File > Export > FBX.
+- Link also sends a scale-baked copy, so projects made from older ShipMesh exports still keep strokes.
+- *Bake* default is now *Nothing*; Unreal, Unity, Maya, Godot and Marmoset targets still bake scale.
+
+## 0.14.3 - 2026-12-08
+
+- **Substance Painter** is now the default export target (was Unreal).
+- Link > Send to Painter: when the project was made from an FBX with other units, Painter now gets an Unreal-units and a Unity-units copy too and takes the one that matches, with strokes kept.
+- If none matches, the mesh is **no longer swapped without stroke preservation on its own**: Painter asks first (default No). In 0.14.2 that silent retry could change the mesh size in the project.
+
+## 0.14.2 - 2026-12-08
+### Added
+- Export targets **Substance Painter**, **Marmoset Toolbag**, **Maya** and **Godot** next to Unreal, Unity and Generic. *Substance Painter* writes the same FBX units as Link > Send to Painter, so a Painter project made one way swaps in a mesh exported the other way with strokes kept.
+### Fixed
+- Link > Send to Painter into a project made from an FBX with other units (e.g. an Unreal export): Painter refused the mesh; the plugin now retries once without stroke preservation and says so in its log.
+
+## 0.14.1 - 2026-12-08
+### Changed
+- ZBrush polygroups become Blender **face sets** (Sculpt Mode) instead of one new material per polygroup. Materials follow polygroups only where they came from Blender materials; an object with one material sends its face sets back as polygroups.
+### Fixed
+- The `<object>_PG<n>` materials made by earlier versions are removed on the next receive.
+
+## 0.14.0 - 2026-12-08
+### Changed
+- ZBrush: objects go into the tool you are in and **update SubTools of the same name** instead of adding copies. ShipMesh starts ZBrush with GoB's import ZScript (GPL v3, bundled unchanged, credited in `companions/zbrush/README.txt`); without ZBrush.exe it falls back to GoZ.
+### Fixed
+- Colours back from ZBrush go into the attribute the material's Color Attribute node reads (e.g. `Col`), also for objects an earlier version left with a `Polypaint` attribute; what goes to ZBrush is the colour the material shows.
+
+## 0.13.4 - 2026-12-08
+### Fixed
+- ZBrush: meshes came back black - the colour returned as a new `Polypaint` attribute, so Color Attribute nodes looking for the old name (e.g. `Col`) found nothing. Colours now come back under the object's own attribute name, other colour attributes are kept where the vertex count still matches, and the UV map keeps its name.
+
+## 0.13.3 - 2026-12-08
+### Fixed
+- ZBrush: several objects sent at once land as SubTools of the tool you are in. ShipMesh wrote a path into the `.ztn` files, which made ZBrush switch to another ZTool and search its SubTools without end.
+- Maya starts with a clean environment (no Blender Python/Qt variables) and the log says when maya.exe quits at start.
+### Added
+- The Link log is also written to `%LOCALAPPDATA%/ShipMesh/Link/logs/blender.log`.
+
+## 0.13.2 - 2026-12-06
+### Fixed
+- Link headers mean the same for every app: a tick when the app is open (ZBrush showed one whenever GoZ was installed). Headers refresh when an app opens or closes.
+
+## 0.13.1 - 2026-12-06
+### Fixed
+- *Send to Maya* starts Maya the same way as Painter: a Maya that was just closed counts as closed, Maya starts detached from Blender, and when it cannot start, the report says why (no maya.exe, plugin missing, Maya running without the plugin).
+
 ## 0.13.0 - 2026-12-06
 ### Changed
 - New panel layout: a status box on top (scan, objects, tris, errors, warnings) and three tabs - **Check**, **Export**, **Link** - so only one part shows at a time.

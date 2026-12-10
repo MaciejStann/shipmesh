@@ -23,6 +23,13 @@ def _ensure_object_mode(context):
     return prev
 
 
+_own_selection = {"key": None}  # selection ShipMesh made itself (select by material, ...)
+
+
+def _mark_own_selection(context):
+    _own_selection["key"] = export_core.target_key(export_core.get_selection(context))
+
+
 def _select_objects(context, objs, active=None):
     export_core.deselect_all(context.view_layer)
     for o in objs:
@@ -31,6 +38,7 @@ def _select_objects(context, objs, active=None):
     act = active or (objs[0] if objs else None)
     if act is not None:
         context.view_layer.objects.active = act
+    _mark_own_selection(context)
 
 
 def _auto_scan(context, reuse_set=True):
@@ -116,7 +124,12 @@ def _export_poll(cls, context):
 
 def _ensure_export_set(context):
     s = _settings(context)
-    if not export_core.export_set(s, context):  # never scanned: same rules as the Scan button
+    current = export_core.export_set(s, context)
+    selected = [o for o in export_core.get_selection(context) if o.type == "MESH"]
+    # What is selected now wins over an older Scan, as in File > Export > FBX: a stale set
+    # once sent one small part under the whole asset's name and Painter swapped it in.
+    picked = export_core.target_key(selected)
+    if not current or (selected and picked != export_core.target_key(current) and picked != _own_selection["key"]):
         _auto_scan(context)
     return export_core.export_set(s, context)
 
@@ -219,6 +232,24 @@ class SHIPMESH_OT_send_to_painter(Operator):
     bl_options = {"REGISTER"}
 
     poll = classmethod(_export_poll)
+
+    def invoke(self, context, event):
+        objects = _ensure_export_set(context)
+        if objects:
+            self._key, self._before = link_blender.other_parts(context, _settings(context), objects)
+            self._now = sorted(o.name for o in link_blender.painter_set(context, _settings(context), objects)[0])
+            if self._before:
+                return context.window_manager.invoke_props_dialog(self, width=420, title="Replace in Painter?",
+                                                                  confirm_text="Replace")
+        return self.execute(context)
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
+        short = lambda names: ", ".join(names[:6]) + (f" +{len(names) - 6}" if len(names) > 6 else "")
+        col.label(text=f"'{self._key}' in Painter was made from: {short(self._before)}", icon="ERROR")
+        col.label(text=f"You are sending: {short(self._now)}")
+        col.label(text="Painter will swap the whole mesh for these. Cancel and select the right")
+        col.label(text="objects, or type another File name for a new project.")
 
     def execute(self, context):
         settings = _settings(context)
@@ -343,11 +374,11 @@ class SHIPMESH_OT_send_to_maya(Operator):
         s = context.scene.sfe
         ok, msg = link_maya.send(context, list(context.selected_objects), set(s.maya_send) | {"mesh"},
                                  units=s.maya_units)
-        if ok and not link.alive("maya"):
-            if link_maya.launch_if_needed():
-                msg += " - starting Maya"
-            elif not link_maya.installed():
-                msg += " - install the Maya plugin first (Link > Maya)"
+        if ok:
+            started, why = link_maya.launch_if_needed()
+            if why:
+                msg += " - " + why
+                link_blender.log("Maya: " + why)
         self.report({"INFO"} if ok else {"ERROR"}, msg)
         return {"FINISHED"} if ok else {"CANCELLED"}
 
@@ -585,6 +616,7 @@ class SHIPMESH_OT_select_material(Operator):
             for o in users:
                 o.select_set(True)
             context.view_layer.objects.active = users[0]
+            _mark_own_selection(context)
         else:
             _select_objects(context, users)
         self.report({"INFO"}, f"'{mat.name}': " + ", ".join(o.name for o in users))

@@ -20,7 +20,32 @@ PLUGIN_FILE = "shipmesh_link.py"
 # mesh because its units differ from the one the project was made from.
 PAINTER_FBX = dict(global_scale=1.0, apply_scale_options="FBX_SCALE_NONE", axis_forward="-Z", axis_up="Y",
                    apply_unit_scale=True, use_space_transform=True, bake_space_transform=False,
-                   path_mode="AUTO", embed_textures=False)
+                   path_mode="AUTO", embed_textures=False,
+                   use_tspace=False)  # as Blender's own export: Painter computes its own tangents
+
+_UNREAL = dict(apply_scale_options="FBX_SCALE_UNITS", bake_space_transform=False)
+_UNITY = dict(apply_scale_options="FBX_SCALE_ALL", bake_space_transform=True)
+# (file tag, FBX options over PAINTER_FBX, ShipMesh "Bake" setting), tried by Painter in this order
+PAINTER_FBX_ALTERNATES = (
+    ("baked", {}, "SCALE"),          # ShipMesh exports before 0.14.4 baked object scale
+    ("unreal", _UNREAL, "SCALE"),
+    ("unreal_raw", _UNREAL, "NONE"),
+    ("unity", _UNITY, "SCALE"),
+)
+
+
+def _export_for_painter(context, settings, objects, path, fbx, bake):
+    """One FBX for Painter with the Link's own triangulate switch and the given Bake setting;
+    the user's settings are put back afterwards."""
+    keep = settings.triangulate, settings.bake_transform
+    settings.triangulate = settings.link_triangulate  # the Link has its own switch, default on
+    settings.bake_transform = bake
+    try:
+        ok, msg, _files = export_core.export_all(context, settings, objects, jobs=[(path, list(objects))],
+                                                 fbx_overrides=fbx)
+    finally:
+        settings.triangulate, settings.bake_transform = keep
+    return ok, msg
 
 state = {"last": "", "waiting": 0, "log": []}  # shown in the panel, not saved
 
@@ -28,9 +53,19 @@ state = {"last": "", "waiting": 0, "log": []}  # shown in the panel, not saved
 def log(text):
     """Status line for the panel + a copyable log (Copy log button)."""
     state["last"] = text
-    state["log"].append(time.strftime("%H:%M:%S ") + text)
+    line = time.strftime("%H:%M:%S ") + text
+    state["log"].append(line)
     del state["log"][:-100]
     print("[ShipMesh Link]", text)
+    try:  # also on disk, so a log survives a crash and can be read without copy/paste
+        path = os.path.join(link.root(), "logs", "blender.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.isfile(path) and os.path.getsize(path) > 512_000:
+            os.replace(path, path + ".old")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d ") + line + "\n")
+    except OSError:
+        pass
 
 
 def report_text():
@@ -91,32 +126,47 @@ def _redraw():
 # Sending
 # ---------------------------------------------------------------------------
 
-def send_mesh(context, settings, objects):
-    """Export `objects` as one FBX into the Link assets folder and tell Painter.
-    Returns (ok, message, key)."""
+def painter_set(context, settings, objects):
+    """(objects Painter gets, asset key): the low polys in Low/High mode."""
     if settings.export_mode == "LOW_HIGH":  # Painter gets the low poly; the high is for the bake
         lows = export_core.lh_groups(objects)[0]
         objects = lows or objects
-    key = link.safe_key(export_core.default_stem(context, settings, objects))
+    return list(objects), link.safe_key(export_core.default_stem(context, settings, objects))
+
+
+def other_parts(context, settings, objects):
+    """(key, names last sent under this key) when that differs from what is about to go,
+    else (key, []). Sending other objects under the same name swaps them into the project."""
+    objects, key = painter_set(context, settings, objects)
+    before = sorted(o.name for o in source_objects(key))
+    return key, (before if before and before != sorted(o.name for o in objects) else [])
+
+
+def send_mesh(context, settings, objects):
+    """Export `objects` as one FBX into the Link assets folder and tell Painter.
+    Returns (ok, message, key)."""
+    objects, key = painter_set(context, settings, objects)
     folder = link.asset_dir(key)
     os.makedirs(folder, exist_ok=True)
     final = os.path.join(folder, key + ".fbx")
     tmp = os.path.join(folder, key + ".sending.fbx")
-    keep = settings.triangulate
-    settings.triangulate = settings.link_triangulate  # the Link has its own switch, default on
-    try:
-        ok, msg, _files = export_core.export_all(context, settings, objects, jobs=[(tmp, list(objects))],
-                                                 fbx_overrides=PAINTER_FBX)
-    finally:
-        settings.triangulate = keep
+    ok, msg = _export_for_painter(context, settings, objects, tmp, PAINTER_FBX, "NONE")
     if not ok:
         return False, msg, key
     try:
         os.replace(tmp, final)
     except OSError as ex:  # Painter may still hold the previous file
         return False, f"Could not replace {final}: {ex}", key
+    # Painter keeps strokes only when units AND object scales match the FBX the project was made
+    # from. Main file = Blender's own FBX export (object scale kept on the node). These copies
+    # cover projects made from ShipMesh exports (scale baked) and Unreal / Unity presets.
+    alternates = []
+    for tag, over, bake in PAINTER_FBX_ALTERNATES:
+        alt = os.path.join(folder, f"{key}.{tag}.fbx")
+        if _export_for_painter(context, settings, objects, alt, dict(PAINTER_FBX, **over), bake)[0]:
+            alternates.append(alt)
     tag_sources(objects, key)
-    link.send("painter", "mesh", {"key": key, "mesh": final, "preserve_strokes": True,
+    link.send("painter", "mesh", {"key": key, "mesh": final, "alternates": alternates, "preserve_strokes": True,
                                   "reply_to": INSTANCE, "blend": bpy.data.filepath}, APP)
     log(f"Sent '{key}' to Painter ({final})")
     return True, state["last"], key
@@ -389,9 +439,10 @@ def poll():
             run_undoable(lambda: receive_all(auto), "ShipMesh: from Painter / Maya")
         waiting = sum(1 for m in msgs if not auto(m))
         state["waiting"] = waiting
+        zbrush_link.running_cached()  # refresh for the panel header, off the draw call
         if scene is not None and scene.sfe.zb_auto_receive and zbrush_link.pending():
             run_undoable(zbrush_link.receive_pending, "ShipMesh: from ZBrush")
-        shown = (waiting, state["last"])
+        shown = (waiting, state["last"], link.alive("painter"), link.alive("maya"), zbrush_link.state["running"])
         if shown != _shown[0]:
             _shown[0] = shown
             _redraw()

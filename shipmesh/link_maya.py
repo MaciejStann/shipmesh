@@ -217,18 +217,65 @@ def maya_running():
     return (b'"maya.exe"' in out) if out else None
 
 
+def _watch(proc, exe):
+    """Tell in the log if the Maya we started quits right away (it then never shows a window)."""
+    from . import link_blender
+    link_blender.log(f"Maya: started {exe} (pid {getattr(proc, 'pid', '?')})")
+    checks = [0]
+
+    def check():
+        checks[0] += 1
+        code = proc.poll() if hasattr(proc, "poll") else None
+        if code is not None:
+            link_blender.log(f"Maya: maya.exe quit at start (exit code {code}) - start Maya yourself and send again")
+            return None
+        if link.alive(APP):
+            link_blender.log("Maya: up and linked")
+            return None
+        return 5.0 if checks[0] < 36 else None  # watch for 3 minutes
+    try:
+        bpy.app.timers.register(check, first_interval=5.0)
+    except Exception:  # noqa: BLE001 - no timers headless
+        pass
+
+
 _launched = [0.0]
+LAUNCH_GRACE = 120.0  # Maya takes a while to start: no second one meanwhile
+
+
+def maya_up():
+    """Maya runs and its Link answers (a Maya that is closing says so in its status)."""
+    status = link.read_status(APP) or {}
+    if status.get("closed") or not link.alive(APP):
+        return False
+    return maya_running() is not False
 
 
 def launch_if_needed():
-    """Start Maya when it is not running and the plugin is installed. Returns True if started.
-    Maya takes a while to start: no second one within two minutes."""
+    """Start Maya unless it runs. Returns (started, reason) - the reason goes into the report."""
     import time
-    if link.alive(APP) or maya_running() or time.time() - _launched[0] < 120:
-        return False
+    if maya_up():
+        return False, ""
+    if time.time() - _launched[0] < LAUNCH_GRACE:
+        return False, "Maya is starting"
+    if maya_running():
+        return False, "Maya is running but its Link does not answer - install the plugin and restart Maya"
     exe = maya_executable()
-    if not exe or not installed():
-        return False
+    if not exe:
+        return False, "maya.exe not found in Program Files\\Autodesk - start Maya yourself"
+    if not installed():
+        return False, f"Maya plugin not installed ({scripts_dir()}) - Link > Maya > Install"
     _launched[0] = time.time()
-    subprocess.Popen([exe], cwd=os.path.dirname(exe))
-    return True
+    # A clean environment: Blender's own Python/Qt variables must not leak into Maya,
+    # which has its own Python and Qt and can quit at start when it picks up Blender's.
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("PYTHON", "QT_", "QML", "BLENDER", "TCL_", "TK_"))}
+    try:
+        proc = subprocess.Popen([exe], cwd=os.path.dirname(exe), env=env, close_fds=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+                                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    except OSError as ex:
+        return False, f"could not start {exe}: {ex}"
+    _watch(proc, exe)
+    return True, "starting Maya"

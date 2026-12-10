@@ -27,7 +27,7 @@ ShipMesh catches the problems that only show up after an asset leaves Blender - 
 ### Export
 - One FBX for the set, one FBX per object (each with its own file name), or **Low/High** for baking: `*_low` parts to `<name>_low.fbx`, `*_high` parts to `<name>_high.fbx` (not triangulated), paired by name, missing halves reported
 - *Export FBX* opens a save dialog with your file name already filled in
-- Unreal / Unity / generic presets, export scale (e.g. 100 or 0.01), scale and rotation baking, optional move to origin
+- Presets for Unreal, Unity, Godot, Maya, Substance Painter, Marmoset Toolbag and generic, export scale (e.g. 100 or 0.01), scale and rotation baking, optional move to origin
 - Triangulates a copy, so your scene stays as it is
 - Warns when two objects would write the same file (case-insensitive, safe on Windows); optional block on errors
 
@@ -40,7 +40,7 @@ Two-way bridges, in the spirit of GoB: no commands to type, nothing to click on 
 |---|---|---|
 | **Substance Painter** | low poly (triangulated if you like) - new project, or the mesh replaced with strokes kept | textures wired into your materials, optionally the low poly too |
 | **Maya 2025+** | FBX in true size or 1:1, clean transforms: mesh + UVs, materials, rig, animation | the same objects updated (modifiers kept): mesh, materials, rig, animation |
-| **ZBrush** (GoZ) | SubTools: UVs, materials as polygroups, colour as polypaint | the sculpt, polygroups back to materials, polypaint, texture / normal / displacement maps |
+| **ZBrush** (GoZ) | SubTools: UVs, materials or face sets as polygroups, colour as polypaint | the sculpt, polygroups as face sets (and back onto the materials they came from), polypaint, texture / normal / displacement maps |
 
 Every receive is one undo step, and every side has a *Copy log* button for bug reports.
 
@@ -48,7 +48,7 @@ Every receive is one undo step, and every side has a *Copy log* button for bug r
 
 Blender 4.2 or newer (tested on 4.2 LTS and 5.0).
 
-1. Download `shipmesh-0.13.0.zip` from [Releases](https://github.com/MaciejStann/shipmesh/releases).
+1. Download `shipmesh-0.14.6.zip` from [Releases](https://github.com/MaciejStann/shipmesh/releases).
 2. Drag the zip into Blender, or *Edit > Preferences > Get Extensions* > dropdown in the top right > *Install from Disk*.
 3. In the 3D Viewport press **N** and open the **ShipMesh** tab.
 
@@ -76,7 +76,7 @@ Blender 4.2 or newer (tested on 4.2 LTS and 5.0).
 - **Back**: in Maya, *ShipMesh* menu > *Send selection to Blender* (the Link window has ticks for materials, rig + skin, animation). Maya turns `.` into `_` in names; ShipMesh maps them back.
 
 ### ZBrush
-Nothing to install in ZBrush - ShipMesh speaks ZBrush's own GoZ protocol and registers Blender as a GoZ target itself (GoB is not needed).
+Nothing to install in ZBrush - ShipMesh speaks ZBrush's own GoZ protocol and registers Blender as a GoZ target itself (GoB is not needed). Sending starts ZBrush with GoB's import ZScript (GPL v3, bundled, credit in `shipmesh/companions/zbrush/README.txt`), so objects land in the tool you are in and update SubTools of the same name.
 
 - **Send to ZBrush**: selected meshes become SubTools. Modifiers stay in Blender; n-gons are split.
 - **Back**: *GoZ* (active SubTool), *All* or *Visible* in ZBrush's Tool palette. Unknown SubTools land in *ShipMesh from ZBrush*. Keep SubTool names unique.

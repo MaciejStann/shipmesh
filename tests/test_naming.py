@@ -154,8 +154,8 @@ neg.name = "SM_Mirrored"
 neg.data.materials.append(metal)
 neg.scale = (-1, 2, 1)
 select(neg)
-S.bake_transform = "SCALE"
 S.target = "GENERIC"
+S.bake_transform = "SCALE"
 S.file_name = "neg"
 bpy.ops.shipmesh.scan()
 res = op(bpy.ops.shipmesh.export)
