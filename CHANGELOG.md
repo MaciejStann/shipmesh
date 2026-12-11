@@ -2,6 +2,21 @@
 
 All notable changes to ShipMesh. Versions follow `MAJOR.MINOR.PATCH`; the download for each is on the [Releases](https://github.com/MaciejStann/shipmesh/releases) page.
 
+## 0.16.0 - 2026-12-11
+
+- **ZBrush: own import script.** Blender -> ZBrush now replaces the SubTool of the same name in the tool you are in, adds new names as new SubTools, and never switches tools. GoB's script could miss the name match on ZBrush 2026 and add *Name1* copies or a new tool instead. GoB's script stays as a fallback (*ZBrush import* option).
+- Sending a mesh over 1 M vertices to ZBrush asks first: ZBrush takes long to load it, and pressing Esc there stops the import (then ZBrush's GoZ sends whatever tool was active).
+
+## 0.15.1 - 2026-12-11
+
+- Quick bar moved from the 3D Viewport header to Blender's top bar (right side, next to the scene), as in GoB, so it is there in every workspace and mode.
+
+## 0.15.0 - 2026-12-11
+
+- **Quick bar in Blender's top bar** (right side, next to the scene, where GoB has its buttons): send and receive buttons for Painter, ZBrush and Maya, as in GoB. Choose which apps show up under *Link* or in the add-on preferences (Painter and ZBrush on by default).
+- The receive button shows how many sends are waiting and turns red, for when automatic receive is off or did not pick something up.
+- *Receive* can take in what one app sent (Painter or Maya) without touching the other.
+
 ## 0.14.6 - 2026-12-08
 
 - Substance Painter target and Link > Send to Painter no longer write tangents and binormals, as Blender's own FBX export. Painter computes its own, and stops warning about recomputed tangents.

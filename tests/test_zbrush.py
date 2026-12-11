@@ -238,8 +238,23 @@ calls = []
 zbrush_link._launch_zbrush = lambda exe, script: calls.append((exe, script))
 for o in C.view_layer.objects: o.select_set(o == cube)
 bpy.ops.shipmesh.send_to_zbrush()
-ok(calls and calls[-1][0] == fake_zb and calls[-1][1].endswith("GoB_Import.zsc") and os.path.isfile(calls[-1][1]),
-   "ZBrush.exe + GoB_Import.zsc")
+ok(calls and calls[-1][0] == fake_zb and calls[-1][1].endswith("ShipMesh_Import.txt") and os.path.isfile(calls[-1][1]),
+   "ZBrush.exe + ShipMesh_Import.txt")
+C.scene.sfe.zb_script = "GOB"
+bpy.ops.shipmesh.send_to_zbrush()
+ok(calls[-1][1].endswith("GoB_Import.zsc"), "GoB script still there as a fallback")
+C.scene.sfe.zb_script = "SHIPMESH"
+ok(zbrush_link.big_meshes([cube]) == [], "small mesh: no warning")
+zbrush_link.BIG_MESH = 4
+ok(zbrush_link.big_meshes([cube]) and zbrush_link.big_meshes([cube])[0][0] == cube.name, "large mesh: warned before sending")
+zbrush_link.BIG_MESH = 1_000_000
+
+# the ZScript: brackets balance, and it imports into the active tool without switching tools
+src = open(zbrush_link.zbrush_import_script()).read()
+code = "\n".join(l.split("//")[0] if not l.lstrip().startswith(("/*", "*")) else "" for l in src.splitlines())
+ok(code.count("[") == code.count("]"), f"ZScript brackets balance ({code.count('[')} / {code.count(']')})")
+ok("SubToolSelect,found" in src and "Tool:SubTool:Insert" in src and "Tool:Plane3D" not in src,
+   "ZScript: same name -> that SubTool, new name -> new SubTool, no tool switching")
 zvr = open(PROJ + "GoB_variables.zvr", "rb").read()
 ok(zvr.startswith(b"\xe9\x03\x00\x00\x07\x00\x00\x00S.GoZ\x00S.bmp") and zvr.endswith(b"\x00S" + PROJ.encode() + b"\x00"),
    "script settings: .GoZ, project path with trailing slash")

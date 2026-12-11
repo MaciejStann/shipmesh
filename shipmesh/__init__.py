@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ShipMesh",
     "author": "Maciej Stankiewicz",
-    "version": (0, 14, 6),
+    "version": (0, 16, 0),
     "blender": (3, 6, 0),
     "location": "3D Viewport > Sidebar (N) > ShipMesh",
     "description": "Check & export game assets: material review, mesh/UV checks, naming, FBX export",
@@ -33,11 +33,13 @@ def register():
     # Stored on the object, so it survives rescans and renames
     bpy.types.Object.shipmesh_fbx_name = bpy.props.StringProperty(
         name="FBX file", description="File name for 'FBX per object'. Empty = object name")
+    ui.register_quick_bar()
     link_blender.start()
 
 
 def unregister():
     link_blender.stop()
+    ui.unregister_quick_bar()
     del bpy.types.Object.shipmesh_fbx_name
     del bpy.types.Scene.sfe
     for cls in reversed(_classes):

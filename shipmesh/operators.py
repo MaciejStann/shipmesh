@@ -296,11 +296,26 @@ class SHIPMESH_OT_send_to_zbrush(Operator):
     def poll(cls, context):
         return any(o.type == "MESH" for o in context.selected_objects)
 
+    def invoke(self, context, event):
+        self._big = zbrush_link.big_meshes(context.selected_objects)
+        if self._big:
+            return context.window_manager.invoke_props_dialog(self, width=420, title="Large mesh for ZBrush",
+                                                              confirm_text="Send")
+        return self.execute(context)
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
+        for name, n in self._big[:5]:
+            col.label(text=f"{name}: {n / 1e6:.1f} M vertices", icon="ERROR")
+        col.label(text="ZBrush will take a while to load this - wait for it, don't press Esc.")
+        col.label(text="Faster: send a decimated copy or a lower subdivision level.")
+
     def execute(self, context):
         if context.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")  # edit-mode changes are only in the mesh after this
+        s = context.scene.sfe
         ok, msg = zbrush_link.send([o for o in context.selected_objects if o.type == "MESH"],
-                                   set(context.scene.sfe.zb_send))
+                                   set(s.zb_send), s.zb_script)
         self.report({"INFO"} if ok else {"ERROR"}, msg)
         return {"FINISHED"} if ok else {"CANCELLED"}
 
@@ -321,11 +336,20 @@ class SHIPMESH_OT_zbrush_receive(Operator):
 class SHIPMESH_OT_link_receive(Operator):
     bl_idname = "shipmesh.link_receive"
     bl_label = "Receive"
-    bl_description = "Apply what Painter sent (textures)"
+    bl_description = "Apply what Painter or Maya sent"
     bl_options = {"REGISTER", "UNDO"}
 
+    source: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"},
+                                     description="Only from this app (painter, maya). Empty = all")
+
+    @classmethod
+    def description(cls, context, props):
+        return {"painter": "Take in what Painter sent now (textures, mesh)",
+                "maya": "Take in what Maya sent now"}.get(props.source, cls.bl_description)
+
     def execute(self, context):
-        n = link_blender.receive_all()
+        only = (lambda m: m.get("from") == self.source) if self.source else None
+        n = link_blender.receive_all(only)
         self.report({"INFO"}, link_blender.state["last"] if n else "Nothing waiting")
         return {"FINISHED"}
 

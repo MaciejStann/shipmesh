@@ -44,11 +44,13 @@ Two-way bridges, in the spirit of GoB: no commands to type, nothing to click on 
 
 Every receive is one undo step, and every side has a *Copy log* button for bug reports.
 
+**Quick bar:** small send / receive buttons in Blender's top bar (right side, next to the scene), one pair per app, as in GoB. The receive button shows how many sends wait and lights up, so you can take them in by hand when automatic receive is off or missed one. Pick the apps under *Link* or in the add-on preferences.
+
 ## Install
 
 Blender 4.2 or newer (tested on 4.2 LTS and 5.0).
 
-1. Download `shipmesh-0.14.6.zip` from [Releases](https://github.com/MaciejStann/shipmesh/releases).
+1. Download `shipmesh-0.16.0.zip` from [Releases](https://github.com/MaciejStann/shipmesh/releases).
 2. Drag the zip into Blender, or *Edit > Preferences > Get Extensions* > dropdown in the top right > *Install from Disk*.
 3. In the 3D Viewport press **N** and open the **ShipMesh** tab.
 

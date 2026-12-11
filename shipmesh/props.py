@@ -295,6 +295,12 @@ class SHIPMESH_Settings(PropertyGroup):
                                           "in Maya than real size")])
     maya_auto_receive: BoolProperty(
         name="Auto-receive", default=True, description="Bring in what Maya sends as soon as it arrives")
+    zb_script: EnumProperty(
+        name="ZBrush import", default="SHIPMESH",
+        description="Script ZBrush runs to take in what Blender sends",
+        items=[("SHIPMESH", "ShipMesh", "Same name replaces that SubTool in the tool you are in, a new name "
+                                        "becomes a new SubTool; never switches tools"),
+               ("GOB", "GoB script", "GoB's import script (as in 0.15 and earlier)")])
     zb_auto_receive: BoolProperty(
         name="Auto-receive", default=True,
         description="Bring in what ZBrush sends with its GoZ button as soon as it arrives")
@@ -310,9 +316,25 @@ class SHIPMESH_Preferences(bpy.types.AddonPreferences):
     painter_exe: StringProperty(
         name="Painter", subtype="FILE_PATH",
         description="Adobe Substance 3D Painter executable. Empty = default install location")
+    quick_painter: BoolProperty(name="Painter", default=True,
+                                description="Send / receive buttons for Substance Painter in Blender's top bar")
+    quick_zbrush: BoolProperty(name="ZBrush", default=True,
+                               description="Send / receive buttons for ZBrush in Blender's top bar")
+    quick_maya: BoolProperty(name="Maya", default=False,
+                             description="Send / receive buttons for Maya in Blender's top bar")
 
     def draw(self, context):
         self.layout.prop(self, "painter_exe")
+        draw_quick_toggles(self.layout, self)
+
+
+QUICK_APPS = ("painter", "zbrush", "maya")
+
+
+def draw_quick_toggles(layout, prefs):
+    row = layout.row(heading="Top bar")
+    for app in QUICK_APPS:
+        row.prop(prefs, "quick_" + app, toggle=True)
 
 
 def preferences(context):

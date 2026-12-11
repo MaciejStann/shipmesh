@@ -47,7 +47,7 @@ def _export_for_painter(context, settings, objects, path, fbx, bake):
         settings.triangulate, settings.bake_transform = keep
     return ok, msg
 
-state = {"last": "", "waiting": 0, "log": []}  # shown in the panel, not saved
+state = {"last": "", "waiting": 0, "waiting_by": {}, "log": []}  # shown in the panel, not saved
 
 
 def log(text):
@@ -439,10 +439,17 @@ def poll():
             run_undoable(lambda: receive_all(auto), "ShipMesh: from Painter / Maya")
         waiting = sum(1 for m in msgs if not auto(m))
         state["waiting"] = waiting
+        by = {}
+        for m in msgs:
+            if not auto(m):
+                by[m.get("from")] = by.get(m.get("from"), 0) + 1
+        if scene is not None and not scene.sfe.zb_auto_receive and zbrush_link.pending():
+            by["zbrush"] = 1
+        state["waiting_by"] = by
         zbrush_link.running_cached()  # refresh for the panel header, off the draw call
         if scene is not None and scene.sfe.zb_auto_receive and zbrush_link.pending():
             run_undoable(zbrush_link.receive_pending, "ShipMesh: from ZBrush")
-        shown = (waiting, state["last"], link.alive("painter"), link.alive("maya"), zbrush_link.state["running"])
+        shown = (waiting, tuple(sorted(by.items(), key=str)), state["last"], link.alive("painter"), link.alive("maya"), zbrush_link.state["running"])
         if shown != _shown[0]:
             _shown[0] = shown
             _redraw()

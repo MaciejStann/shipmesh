@@ -1,10 +1,10 @@
 import bpy
 from bpy.types import Panel
 
-from . import export_core, link, link_blender, link_maya, materials, naming, zbrush_link
+from . import export_core, link, link_blender, link_maya, materials, naming, props, zbrush_link
 from .checks import CHECKS
 
-VERSION = "0.14.6"  # keep in sync with __init__.bl_info and blender_manifest.toml
+VERSION = "0.16.0"  # keep in sync with __init__.bl_info and blender_manifest.toml
 SEV_ICON = {"ERROR": "CANCEL", "WARNING": "ERROR", "INFO": "INFO"}
 MAX_ISSUE_ROWS = 40
 _HAS_PLACEHOLDER = "placeholder" in bpy.types.UILayout.bl_rna.functions["prop"].parameters
@@ -440,6 +440,9 @@ class SHIPMESH_PT_link(_Base, Panel):
         row = layout.row()
         row.label(text="Send the selection, take back what you tick")
         row.operator("shipmesh.copy_link_log", text="", icon="COPYDOWN")
+        prefs = props.preferences(context)
+        if prefs is not None:
+            props.draw_quick_toggles(layout, prefs)
 
 
 def _send_button(layout, op, icon):
@@ -551,6 +554,7 @@ class SHIPMESH_PT_zbrush(_AppPanel, Panel):
         _flags(layout, s, "zb_send", "Send with the mesh")
         _flags(layout, s, "zb_take", "Take back")
         layout.prop(s, "zb_auto_receive", text="As soon as it arrives")
+        layout.prop(s, "zb_script")
         if not s.zb_auto_receive:
             layout.operator("shipmesh.zbrush_receive", icon="IMPORT")
         if zbrush_link.gob_enabled():
@@ -602,6 +606,47 @@ class SHIPMESH_PT_fbx_options(_Base, Panel):
         sub = col.column()
         sub.active = s.fbx_path_mode == "COPY"
         sub.prop(s, "fbx_embed_textures")
+
+
+# Quick bar in Blender's top bar, right side next to the scene selector (where GoB puts its buttons): send the selection, or take in by hand what
+# an app sent when automatic receive is off or did not pick it up.
+QUICK = (  # app, label, send operator, receive operator, receive kwargs
+    ("painter", "SP", "shipmesh.send_to_painter", "shipmesh.link_receive", {"source": "painter"}),
+    ("zbrush", "ZB", "shipmesh.send_to_zbrush", "shipmesh.zbrush_receive", {}),
+    ("maya", "Maya", "shipmesh.send_to_maya", "shipmesh.link_receive", {"source": "maya"}),
+)
+
+
+def draw_quick_bar(self, context):
+    region = getattr(context, "region", None)
+    if region is not None and region.alignment != "RIGHT":  # the top bar draws twice: left and right
+        return
+    prefs = props.preferences(context)
+    if prefs is None:
+        return
+    shown = [q for q in QUICK if getattr(prefs, "quick_" + q[0], False)]
+    if not shown:
+        return
+    waiting = link_blender.state.get("waiting_by", {})
+    layout = self.layout
+    for app, label, send, receive, kw in shown:
+        row = layout.row(align=True)
+        row.operator(send, text=label, icon="EXPORT")
+        n = waiting.get(app, 0)
+        sub = row.row(align=True)
+        sub.alert = n > 0  # something came in and waits for a click
+        op = sub.operator(receive, text=str(n) if n else "", icon="IMPORT")
+        for k, v in kw.items():
+            setattr(op, k, v)
+    layout.separator()
+
+
+def register_quick_bar():
+    bpy.types.TOPBAR_HT_upper_bar.prepend(draw_quick_bar)
+
+
+def unregister_quick_bar():
+    bpy.types.TOPBAR_HT_upper_bar.remove(draw_quick_bar)
 
 
 classes = (SHIPMESH_PT_main, SHIPMESH_PT_materials, SHIPMESH_PT_checks, SHIPMESH_PT_check_settings, SHIPMESH_PT_names,

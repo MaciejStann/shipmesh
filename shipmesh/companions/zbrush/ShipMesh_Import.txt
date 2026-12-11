@@ -1,0 +1,145 @@
+/*
+name: ShipMesh_Import.txt
+description: ZBrush side of ShipMesh Link (Blender -> ZBrush). Imports the GoZ files listed in
+    GoZ_ObjectList.txt into the ACTIVE tool: a SubTool with the same name is replaced, a new name
+    becomes a new SubTool. The active tool is never switched.
+license: GPL-3.0-or-later. Based on GoB_Import.zsc from the GoB add-on by Daniel Grauer
+    (https://github.com/JoseConseco/GoB). Uses ZFileUtils by Pixologic.
+*/
+
+[VarDef,dllPath,"MyPluginData\ZFileUtils64.dll"]
+[VarDef,GoZPath,"C:/Users/Public/Pixologic"]
+[VarDef,maxItems,999]
+[VarDef,GoBList(7),""]
+[VarDef,SubNames(999),""]
+[VarDef,subCount,0]
+[VarDef,found,-1]
+[VarDef,objectName,""]
+[VarDef,objectPath,""]
+[VarDef,lineStr,""]
+[VarDef,lineBytes,0]
+[VarDef,memIndex,0]
+[VarDef,title,""]
+[VarDef,added,0]
+[VarDef,updated,0]
+
+[If,[ZBrushInfo,6],[VarSet,GoZPath,"!:/Users/Shared/Pixologic"]]
+
+// The SubTool name as ZBrush shows it in Tool:ItemInfo ("Name." on some versions, "Name" on others)
+[RoutineDef,CleanTitle,
+    [VarSet,title,[IGetTitle,"Tool:ItemInfo"]]
+    [Loop,3,
+        [VarSet,last,[StrExtract,title,[StrLength,title]-1,[StrLength,title]-1]]
+        [If,([StrLength,title] > 0) && (([StrFind,".",last] == 0) || ([StrFind," ",last] == 0)),
+            [VarSet,title,[StrExtract,title,0,[StrLength,title]-2]]
+        ,
+            [LoopExit]
+        ]
+    ]
+]
+
+// Names of all SubTools of the active tool, read fresh for every file
+[RoutineDef,ReadSubTools,
+    [VarSet,subCount,[SubToolGetCount]]
+    [VarSet,i,0]
+    [Loop,subCount,
+        [SubToolSelect,i]
+        [RoutineCall,CleanTitle]
+        [VarSet,SubNames(i),title]
+        [VarInc,i]
+    ]
+]
+
+[RoutineDef,FindSubTool,
+    [VarSet,found,-1]
+    [VarSet,i,0]
+    [Loop,subCount,
+        [If,([StrLength,SubNames(i)] == [StrLength,objectName]) && ([StrFind,objectName,SubNames(i)] == 0),
+            [VarSet,found,i]
+            [LoopExit]
+        ]
+        [VarInc,i]
+    ]
+]
+
+[RoutineDef,ImportHere,
+    [FileNameSetNext,objectPath]
+    [IPress,Tool:Import]
+]
+
+// --- settings written by Blender (same file GoB uses)
+[VarSet,projectPath,[StrMerge,GoZPath,"/GoZProjects/Default/"]]
+[VarSet,varsFile,[StrMerge,projectPath,"GoB_variables.zvr"]]
+[If,[FileExists,varsFile],
+    [VarLoad,GoBList,varsFile]
+,
+    [Note,"ShipMesh: GoB_variables.zvr not found",,3]
+    [Exit]
+]
+[VarSet,fileExtension,[StrMerge,GoBList(0),""]]
+[VarSet,gozProjectPath,[StrMerge,GoBList(6),""]]
+[If,[ZBrushInfo,6],[VarSet,gozProjectPath,[StrMerge,"!:",gozProjectPath]]]
+
+[VarSet,listFile,[StrMerge,GoZPath,"/GoZBrush/GoZ_ObjectList.txt"]]
+[If,[FileExists,listFile],
+    [MemCreateFromFile,SM_List,listFile]
+,
+    [Note,"ShipMesh: GoZ_ObjectList.txt not found",,3]
+    [Exit]
+]
+
+// No PolyMesh tool to add SubTools to (fresh ZBrush, or a primitive): start one from the first file
+[VarSet,haveTool,[SubToolGetCount] > 0]
+[If,[StrFind,"PolyMesh3D",[IGetTitle,"Tool:ItemInfo"]] == 0,[VarSet,haveTool,0]]
+
+[VarSet,memIndex,0]
+[Loop,maxItems,
+    [VarSet,lineBytes,[MemReadString,SM_List,lineStr,memIndex,1]]
+    [If,lineBytes < 1,[LoopExit]]
+    [VarSet,memIndex,memIndex + lineBytes]
+    // the line is "<folder>/<name>": take what follows the last slash, drop CR/LF and spaces
+    [VarSet,objectName,lineStr]
+    [Loop,maxItems,
+        [VarSet,slash,[StrFind,"/",objectName]]
+        [If,slash < 0,[LoopExit]]
+        [VarSet,objectName,[StrExtract,objectName,slash + 1,[StrLength,objectName]]]
+    ]
+    [Loop,3,
+        [VarSet,last,[StrExtract,objectName,[StrLength,objectName]-1,[StrLength,objectName]-1]]
+        [If,([StrLength,objectName] > 0) && ([StrAsc,last] < 33),
+            [VarSet,objectName,[StrExtract,objectName,0,[StrLength,objectName]-2]]
+        ,
+            [LoopExit]
+        ]
+    ]
+    [If,[StrLength,objectName] > 0,
+        [VarSet,objectPath,[StrMerge,gozProjectPath,objectName,fileExtension]]
+        [If,[FileExists,objectPath],
+            [If,haveTool,
+                [RoutineCall,ReadSubTools]
+                [RoutineCall,FindSubTool]
+                [If,found >= 0,
+                    [SubToolSelect,found]       // same name: replace this SubTool's mesh
+                    [RoutineCall,ImportHere]
+                    [VarInc,updated]
+                ,
+                    [IPress,Tool:SubTool:Insert] // new name: a new SubTool in this tool
+                    [IPress,PopUp:PolyMesh3D]
+                    [RoutineCall,ImportHere]
+                    [VarInc,added]
+                ]
+            ,
+                [IPress,Tool:PolyMesh3D]        // nothing to add to: the first file becomes a new tool
+                [RoutineCall,ImportHere]
+                [CanvasClick,10,10,10,20]
+                [IPress,Transform:Edit]
+                [VarSet,haveTool,1]
+                [VarInc,added]
+            ]
+        ]
+    ]
+    [If,memIndex >= [MemGetSize,SM_List],[LoopExit]]
+]
+[MemDelete,SM_List]
+[IPress,Edit:Tool:DelUH]
+[Note,[StrMerge,"ShipMesh: ",updated," SubTool(s) updated, ",added," added"],,2]

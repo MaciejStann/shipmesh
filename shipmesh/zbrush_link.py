@@ -189,8 +189,18 @@ def mesh_to_goz(obj, send=("uv", "groups", "polypaint")):
     return goz.GoZMesh(safe_name(obj.get(KEY_PROP) or obj.name), verts, faces, uvs, groups, polypaint), mapping
 
 
-def zbrush_import_script():
-    return os.path.join(os.path.dirname(__file__), "companions", "zbrush", "GoB_Import.zsc")
+def zbrush_import_script(kind="SHIPMESH"):
+    name = "GoB_Import.zsc" if kind == "GOB" else "ShipMesh_Import.txt"
+    return os.path.join(os.path.dirname(__file__), "companions", "zbrush", name)
+
+
+BIG_MESH = 1_000_000  # vertices: above this ZBrush takes long to load a GoZ file
+
+
+def big_meshes(objects):
+    """(name, vertex count) of meshes ZBrush will be slow to take in."""
+    return [(o.name, len(o.data.vertices)) for o in objects
+            if o.type == "MESH" and len(o.data.vertices) > BIG_MESH]
 
 
 def zbrush_exe():
@@ -236,7 +246,7 @@ def gozbrush_exe():
     return ""
 
 
-def send(objects, what=("uv", "groups", "polypaint")):
+def send(objects, what=("uv", "groups", "polypaint"), script="SHIPMESH"):
     """Write the objects for ZBrush and wake it up. Returns (ok, message)."""
     meshes = [o for o in objects if o.type == "MESH" and len(o.data.polygons)]
     if not meshes:
@@ -268,10 +278,10 @@ def send(objects, what=("uv", "groups", "polypaint")):
     _write_text(object_list_path(), "\n".join(paths) + "\n")
     _write_text(os.path.join(gozbrush_dir(), "GoZ_Application.txt"), APP_NAME)
     state["own_mtime"] = state["list_mtime"] = _mtime(object_list_path())
-    zb, script = zbrush_exe(), zbrush_import_script()
+    zb, script = zbrush_exe(), zbrush_import_script(script)
     if zb and os.path.isfile(script):
-        # As GoB does: ZBrush.exe + an import ZScript. A running ZBrush gets the script, imports
-        # into the tool you are in and updates SubTools of the same name; a closed one starts.
+        # As GoB does: ZBrush.exe + an import ZScript. A running ZBrush gets the script and imports
+        # into the tool you are in, replacing SubTools of the same name; a closed one starts.
         write_script_vars(folder)
         _launch_zbrush(zb, script)
     elif gozbrush_exe():
