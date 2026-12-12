@@ -34,9 +34,24 @@ def root():
     return os.path.join(base, "ShipMesh", "Link")
 
 
+_LEAKY = ("PYTHON", "QT_", "QML", "BLENDER", "TCL_", "TK_", "OCIO")
+
+
+def clean_env():
+    """Environment for starting another app from Blender: without Blender's Python/Qt variables
+    and its OCIO config (Redshift, Painter or Maya would take Blender's color management)."""
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(_LEAKY)}
+
+
+_TRANSLIT = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE"})
+
+
 def safe_key(key):
-    """Asset key usable as a folder name ('Katana Long' -> 'Katana_Long')."""
-    key = re.sub(r"[^A-Za-z0-9_.-]+", "_", (key or "").strip()).strip("._")
+    """Asset key usable as a folder name ('Pianka Żółta' -> 'Pianka_Zolta')."""
+    import unicodedata
+    key = (key or "").strip().translate(_TRANSLIT)
+    key = unicodedata.normalize("NFKD", key).encode("ascii", "ignore").decode("ascii")
+    key = re.sub(r"[^A-Za-z0-9_.-]+", "_", key).strip("._")
     return key or "asset"
 
 

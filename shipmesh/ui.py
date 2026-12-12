@@ -1,10 +1,12 @@
+import os
+
 import bpy
 from bpy.types import Panel
 
-from . import export_core, link, link_blender, link_maya, materials, naming, props, zbrush_link
+from . import export_core, link, link_blender, link_maya, link_marmoset, link_c4d, link_unreal, link_unity, materials, naming, props, zbrush_link
 from .checks import CHECKS
 
-VERSION = "0.16.0"  # keep in sync with __init__.bl_info and blender_manifest.toml
+VERSION = "0.23.0"  # keep in sync with __init__.bl_info and blender_manifest.toml
 SEV_ICON = {"ERROR": "CANCEL", "WARNING": "ERROR", "INFO": "INFO"}
 MAX_ISSUE_ROWS = 40
 _HAS_PLACEHOLDER = "placeholder" in bpy.types.UILayout.bl_rna.functions["prop"].parameters
@@ -67,8 +69,10 @@ class SHIPMESH_PT_main(_Base, Panel):
             chips = box.row(align=True)
             err = chips.row(align=True)
             err.alert = errors > 0
-            err.label(text=f"{errors} error{'s' if errors != 1 else ''}", icon="CANCEL" if errors else "CHECKMARK")
-            chips.label(text=f"{warns} warning{'s' if warns != 1 else ''}", icon="ERROR" if warns else "CHECKMARK")
+            err.operator("shipmesh.show_issues", text=f"{errors} error{'s' if errors != 1 else ''}",
+                         icon="CANCEL" if errors else "CHECKMARK", emboss=errors > 0).severity = "ERROR"
+            chips.operator("shipmesh.show_issues", text=f"{warns} warning{'s' if warns != 1 else ''}",
+                           icon="ERROR" if warns else "CHECKMARK", emboss=warns > 0).severity = "WARNING"
             chips.operator("shipmesh.restore_selection", text="", icon="RESTRICT_SELECT_OFF")
             chips.operator("shipmesh.rescan", text="", icon="FILE_REFRESH")
             if sel and set(sel) != set(objs):
@@ -437,12 +441,91 @@ class SHIPMESH_PT_link(_Base, Panel):
 
     def draw(self, context):
         layout = self.layout
-        row = layout.row()
-        row.label(text="Send the selection, take back what you tick")
-        row.operator("shipmesh.copy_link_log", text="", icon="COPYDOWN")
         prefs = props.preferences(context)
-        if prefs is not None:
-            props.draw_quick_toggles(layout, prefs)
+        row = layout.row()
+        row.label(text="Send selection to")
+        row.operator("shipmesh.copy_link_log", text="", icon="COPYDOWN")
+        waiting = link_blender.state.get("waiting_by", {})
+        col = layout.column(align=True)
+        col.scale_y = 1.25
+        shown = 0
+        for app in APPS:
+            if not app_available(app, prefs):
+                continue
+            shown += 1
+            name, icon, send, receive, kw, up = APP_ROWS[app]
+            r = col.row(align=True)
+            r.label(text="", icon="CHECKMARK" if up() else "RADIOBUT_OFF")
+            r.operator(send, text=name, icon=icon)
+            # third column, same width on every row: Receive, Bake (Marmoset) or an empty slot
+            if app == "marmoset":
+                r.operator("shipmesh.send_to_marmoset", text="", icon="NODE_TEXTURE").mode = "BAKE"
+            elif receive:
+                n = waiting.get(app, 0)
+                sub = r.row(align=True)
+                sub.alert = n > 0
+                op = sub.operator(receive, text=str(n) if n else "", icon="IMPORT")
+                for k, v in kw.items():
+                    setattr(op, k, v)
+            else:
+                sub = r.row(align=True)
+                sub.enabled = False
+                sub.operator(send, text="", icon="BLANK1")
+        if not shown:
+            layout.label(text="No supported app found", icon="INFO")
+        _last(layout, link_blender.state["last"])
+        row = layout.row()
+        row.active = False
+        row.label(text="Settings per app below")
+
+
+# app -> (label, icon, send operator, receive operator, receive kwargs, is the app answering)
+APPS = ("painter", "zbrush", "maya", "marmoset", "c4d", "unreal", "unity")
+APP_ROWS = {
+    "painter": ("Substance Painter", "BRUSH_DATA", "shipmesh.send_to_painter", "shipmesh.link_receive",
+                {"source": "painter"}, lambda: link.alive("painter")),
+    "zbrush": ("ZBrush", "SCULPTMODE_HLT", "shipmesh.send_to_zbrush", "shipmesh.zbrush_receive", {},
+               lambda: zbrush_link.state["running"]),
+    "maya": ("Maya", "EXPORT", "shipmesh.send_to_maya", "shipmesh.link_receive", {"source": "maya"},
+             lambda: link.alive("maya")),
+    "marmoset": ("Marmoset Toolbag", "SHADING_RENDERED", "shipmesh.send_to_marmoset", "", {},
+                 lambda: link.alive("marmoset")),
+    "c4d": ("Cinema 4D", "EXPORT", "shipmesh.send_to_c4d", "", {}, lambda: link.alive("c4d")),
+    "unreal": ("Unreal Engine", "EXPORT", "shipmesh.send_to_unreal", "shipmesh.link_receive", {"source": "unreal"},
+               lambda: link.alive("unreal")),
+    "unity": ("Unity", "EXPORT", "shipmesh.send_to_unity", "shipmesh.link_receive", {"source": "unity"},
+              lambda: link.alive("unity")),
+}
+_found = {}
+
+
+def app_available(app, prefs=None):
+    """Installed on this machine (or its plugin is): checked every 30 s, not on every redraw."""
+    import time as _t
+    hit = _found.get(app)
+    if hit is not None and _t.time() - hit[1] < 30.0:
+        return hit[0]
+    try:
+        if app == "painter":
+            have = bool(link_blender.painter_executable(getattr(prefs, "painter_exe", "")) or
+                        link_blender.plugin_installed())
+        elif app == "zbrush":
+            have = zbrush_link.goz_installed()
+        elif app == "maya":
+            have = bool(link_maya.maya_executable() or link_maya.installed())
+        elif app == "marmoset":
+            have = bool(link_marmoset.toolbag_executable(getattr(prefs, "marmoset_exe", "")) or
+                        link_marmoset.installed())
+        elif app == "unity":
+            have = bool(link_unity.editors())
+        elif app == "unreal":
+            have = bool(link_unreal.editor_executable() or link_unreal.installed())
+        else:
+            have = bool(link_c4d.c4d_executable(getattr(prefs, "c4d_exe", "")) or link_c4d.installed())
+    except Exception:  # noqa: BLE001 - a broken check must not hide the panel
+        have = True
+    _found[app] = (have, _t.time())
+    return have
 
 
 def _send_button(layout, op, icon):
@@ -483,11 +566,17 @@ def _status(layout, up):
 class _AppPanel(_Base):
     bl_parent_id = "SHIPMESH_PT_link"
     bl_options = {"DEFAULT_CLOSED"}
+    app = ""
+
+    @classmethod
+    def poll(cls, context):
+        return not cls.app or app_available(cls.app, props.preferences(context))
 
 
 
 class SHIPMESH_PT_link_painter(_AppPanel, Panel):
     bl_idname = "SHIPMESH_PT_link_painter"
+    app = "painter"
     bl_label = "Substance Painter"
 
     def draw_header_preset(self, context):
@@ -496,7 +585,6 @@ class SHIPMESH_PT_link_painter(_AppPanel, Panel):
     def draw(self, context):
         layout = self.layout
         s = context.scene.sfe
-        _send_button(layout, "shipmesh.send_to_painter", "BRUSH_DATA")
         col = layout.column(heading="Send")
         col.prop(s, "link_triangulate", text="Triangulate low poly")
         col = layout.column(heading="Take")
@@ -506,14 +594,13 @@ class SHIPMESH_PT_link_painter(_AppPanel, Panel):
             row = layout.row()
             row.label(text=f"{st['waiting']} waiting from Painter", icon="IMPORT")
             row.operator("shipmesh.link_receive")
-        last = st["last"] if st["last"] and not st["last"].startswith(("ZBrush:", "Maya:")) else ""
-        _last(layout, last)
         _setup(layout, link_blender.plugin_installed_cached(), "Painter plugin not installed",
                "shipmesh.install_painter_link", "Reinstall Painter plugin")
 
 
 class SHIPMESH_PT_link_maya(_AppPanel, Panel):
     bl_idname = "SHIPMESH_PT_link_maya"
+    app = "maya"
     bl_label = "Maya"
 
     def draw_header_preset(self, context):
@@ -522,13 +609,10 @@ class SHIPMESH_PT_link_maya(_AppPanel, Panel):
     def draw(self, context):
         layout = self.layout
         s = context.scene.sfe
-        _send_button(layout, "shipmesh.send_to_maya", "EXPORT")
         _flags(layout, s, "maya_send", "Send with mesh + UVs")
         layout.prop(s, "maya_units", text="Size")
         _flags(layout, s, "maya_take", "Take back")
         layout.prop(s, "maya_auto_receive", text="As soon as it arrives")
-        st = link_blender.state
-        _last(layout, st["last"] if st["last"].startswith("Maya:") else "")
         _setup(layout, link_maya.installed(), "Maya plugin not installed",
                "shipmesh.install_maya_link", "Reinstall Maya plugin")
         row = layout.row()
@@ -536,8 +620,113 @@ class SHIPMESH_PT_link_maya(_AppPanel, Panel):
         row.label(text="In Maya: ShipMesh menu > Send selection to Blender")
 
 
+class SHIPMESH_PT_link_marmoset(_AppPanel, Panel):
+    bl_idname = "SHIPMESH_PT_link_marmoset"
+    app = "marmoset"
+    bl_label = "Marmoset Toolbag"
+
+    def draw_header_preset(self, context):
+        _status(self.layout, link.alive("marmoset"))
+
+    def draw(self, context):
+        layout = self.layout
+        col = layout.column(align=True)
+        col.active = False
+        col.label(text="Send: mesh + textures from its materials", icon="SHADING_RENDERED")
+        col.label(text="Bake: *_low and *_high into a Baker", icon="NODE_TEXTURE")
+        _setup(layout, link_marmoset.installed(), "Marmoset plugin not installed",
+               "shipmesh.install_marmoset_link", "Reinstall Marmoset plugin")
+        if not link.alive("marmoset"):
+            row = layout.row()
+            row.active = False
+            row.label(text="In Toolbag: Plugins > ShipMesh Link")
+
+
+class SHIPMESH_PT_link_c4d(_AppPanel, Panel):
+    bl_idname = "SHIPMESH_PT_link_c4d"
+    app = "c4d"
+    bl_label = "Cinema 4D"
+
+    def draw_header_preset(self, context):
+        _status(self.layout, link.alive("c4d"))
+
+    def draw(self, context):
+        layout = self.layout
+        col = layout.column(align=True)
+        col.active = False
+        col.label(text="Mesh + textures, swapped in place next time")
+        _setup(layout, link_c4d.installed(), "C4D plugin not installed",
+               "shipmesh.install_c4d_link", "Reinstall C4D plugin")
+
+
+_ue_cache = {"key": None, "t": 0.0, "val": ("", [])}
+
+
+def _ue_project_info(chosen):
+    """(project, missing plugins), read from disk at most every 5 s."""
+    import time as _t
+    if _ue_cache["key"] != chosen or _t.time() - _ue_cache["t"] > 5.0:
+        proj = link_unreal.project_path(chosen)
+        missing = link_unreal.missing_plugins(proj) if proj and os.path.isfile(proj) else []
+        _ue_cache.update(key=chosen, t=_t.time(), val=(proj, missing))
+    return _ue_cache["val"]
+
+
+class SHIPMESH_PT_link_unreal(_AppPanel, Panel):
+    bl_idname = "SHIPMESH_PT_link_unreal"
+    app = "unreal"
+    bl_label = "Unreal Engine"
+
+    def draw_header_preset(self, context):
+        _status(self.layout, link.alive("unreal"))
+
+    def draw(self, context):
+        layout = self.layout
+        col = layout.column(align=True)
+        col.active = False
+        col.label(text="Into /Game/ShipMesh/<name>, reimported next time")
+        s = context.scene.sfe
+        layout.prop(s, "ue_project", text="Project")
+        proj, missing = _ue_project_info(s.ue_project)
+        row = layout.row()
+        row.active = False
+        own = proj == link_unreal.link_project_path()
+        row.label(text="Opens its own empty project" if own else
+                  (f"Opens: {os.path.basename(proj)}" if proj else "Picked project not found"), icon="FILE_BLEND")
+        if missing:
+            box = layout.box()
+            box.alert = True
+            box.label(text="Python is off in this project", icon="ERROR")
+            box.operator("shipmesh.unreal_enable_python", icon="PLUGIN")
+        _setup(layout, link_unreal.installed(), "Unreal script not installed",
+               "shipmesh.install_unreal_link", "Reinstall Unreal script")
+
+
+class SHIPMESH_PT_link_unity(_AppPanel, Panel):
+    bl_idname = "SHIPMESH_PT_link_unity"
+    app = "unity"
+    bl_label = "Unity"
+
+    def draw_header_preset(self, context):
+        _status(self.layout, link.alive("unity"))
+
+    def draw(self, context):
+        layout = self.layout
+        s = context.scene.sfe
+        col = layout.column(align=True)
+        col.active = False
+        col.label(text="Into Assets/ShipMesh/<name>, updated in place next time")
+        layout.prop(s, "unity_project", text="Project")
+        row = layout.row()
+        row.active = False
+        row.label(text="Opens its own empty project" if not s.unity_project else
+                  f"Opens: {os.path.basename(os.path.normpath(bpy.path.abspath(s.unity_project)))}",
+                  icon="FILE_FOLDER")
+
+
 class SHIPMESH_PT_zbrush(_AppPanel, Panel):
     bl_idname = "SHIPMESH_PT_zbrush"
+    app = "zbrush"
     bl_label = "ZBrush"
 
     def draw_header_preset(self, context):
@@ -550,7 +739,6 @@ class SHIPMESH_PT_zbrush(_AppPanel, Panel):
             box = layout.box()
             box.alert = True
             box.label(text="GoZ not found - start ZBrush once", icon="ERROR")
-        _send_button(layout, "shipmesh.send_to_zbrush", "SCULPTMODE_HLT")
         _flags(layout, s, "zb_send", "Send with the mesh")
         _flags(layout, s, "zb_take", "Take back")
         layout.prop(s, "zb_auto_receive", text="As soon as it arrives")
@@ -625,7 +813,9 @@ def draw_quick_bar(self, context):
     if prefs is None:
         return
     shown = [q for q in QUICK if getattr(prefs, "quick_" + q[0], False)]
-    if not shown:
+    mt = getattr(prefs, "quick_marmoset", False) and _toolbag_found(prefs)
+    c4 = getattr(prefs, "quick_c4d", False) and _c4d_found(prefs)
+    if not shown and not mt and not c4:
         return
     waiting = link_blender.state.get("waiting_by", {})
     layout = self.layout
@@ -638,7 +828,36 @@ def draw_quick_bar(self, context):
         op = sub.operator(receive, text=str(n) if n else "", icon="IMPORT")
         for k, v in kw.items():
             setattr(op, k, v)
+    if mt:
+        row = layout.row(align=True)
+        row.operator("shipmesh.send_to_marmoset", text="MT", icon="EXPORT").mode = "RENDER"
+        row.operator("shipmesh.send_to_marmoset", text="", icon="NODE_TEXTURE").mode = "BAKE"
+    if c4:
+        layout.row(align=True).operator("shipmesh.send_to_c4d", text="C4D", icon="EXPORT")
     layout.separator()
+
+
+_c4d = {"path": None, "checked": 0.0}
+
+
+def _c4d_found(prefs):
+    import time as _t
+    if _t.time() - _c4d["checked"] > 30.0:
+        _c4d["path"] = link_c4d.c4d_executable(getattr(prefs, "c4d_exe", ""))
+        _c4d["checked"] = _t.time()
+    return bool(_c4d["path"]) or link_c4d.installed()
+
+
+_toolbag = {"path": None, "checked": 0.0}
+
+
+def _toolbag_found(prefs):
+    """Checked every 30 s, not on every redraw."""
+    import time as _t
+    if _t.time() - _toolbag["checked"] > 30.0:
+        _toolbag["path"] = link_marmoset.toolbag_executable(getattr(prefs, "marmoset_exe", ""))
+        _toolbag["checked"] = _t.time()
+    return bool(_toolbag["path"]) or link_marmoset.installed()
 
 
 def register_quick_bar():
@@ -651,4 +870,4 @@ def unregister_quick_bar():
 
 classes = (SHIPMESH_PT_main, SHIPMESH_PT_materials, SHIPMESH_PT_checks, SHIPMESH_PT_check_settings, SHIPMESH_PT_names,
            SHIPMESH_PT_export, SHIPMESH_PT_export_options, SHIPMESH_PT_fbx_options, SHIPMESH_PT_link,
-           SHIPMESH_PT_link_painter, SHIPMESH_PT_link_maya, SHIPMESH_PT_zbrush)
+           SHIPMESH_PT_link_painter, SHIPMESH_PT_link_maya, SHIPMESH_PT_link_marmoset, SHIPMESH_PT_link_c4d, SHIPMESH_PT_link_unreal, SHIPMESH_PT_link_unity, SHIPMESH_PT_zbrush)

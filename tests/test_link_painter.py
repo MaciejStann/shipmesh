@@ -102,6 +102,10 @@ api.project.reload_mesh = unreal_project
 bpy.ops.shipmesh.send_to_painter(); core.poll()
 ok(len(tries) == 3 and tries[1][0].endswith(".baked.fbx") and tries[2][0].endswith(".unreal.fbx") and tries[2][1] is True and not core.busy,
    f"tried the main FBX, the scale-baked one, then the Unreal-units one with strokes kept: {tries}")
+ok(api.project.meta.get("variant") == "unreal", "project remembers the copy that fitted")
+tries = []
+bpy.ops.shipmesh.send_to_painter(); core.poll()
+ok([t[0].split(".", 1)[1] for t in tries] == ["unreal.fbx"], f"next time that copy goes first, no failed tries: {tries}")
 
 print("== No units match -> retried without stroke preservation")
 tries = []
@@ -135,6 +139,12 @@ core.poll()
 ok(core.waiting and waiting_shown[-1] and len(api.project.calls) == n_calls, "held, nothing replaced on its own")
 core.poll()
 ok(len(api.project.calls) == n_calls, "still waiting for the choice")
+asked = []
+core.confirm = lambda q: asked.append(q) or False
+core.resolve_waiting("replace")
+ok(asked and "can only swap in the same model" in asked[0] and core.waiting and len(api.project.calls) == n_calls,
+   "Replace into a project made from another model: warned first, nothing tried on a No")
+core.confirm = lambda q: True
 api.project.dirty = True
 core.resolve_waiting("new")
 ok(api.project.calls[-2][0] == "close" and api.project.calls[-1][0] == "create", "confirmed -> closed, new project")
@@ -165,19 +175,37 @@ ok(not core.waiting and plugin.receive("painter") == [] and len(api.project.call
    "released once ready; same file, no pointless reload")
 api.project.meta["key"] = "Saya"
 
-print("== Painter: other asset, open project has nothing unsaved -> switches on its own")
+print("== Painter: other asset, open project saved -> still asks, nothing closed on its own")
 api.project.dirty = False
 bpy.ops.mesh.primitive_cube_add(location=(8, 0, 0)); tor = C.active_object; tor.name = "Torus"
 tor.data.materials.append(bpy.data.materials["M_Handle"])
 for o in C.view_layer.objects: o.select_set(o == tor)
 C.view_layer.objects.active = tor
 bpy.ops.shipmesh.scan(); bpy.ops.shipmesh.send_to_painter()
+n_calls = len(api.project.calls)
 core.poll()
-ok(not core.waiting and api.project.calls[-2][0] == "close" and api.project.calls[-1][0] == "create"
-   and "Torus" in api.project.calls[-1][1], "closed the saved project, opened Torus")
+ok(core.waiting and len(api.project.calls) == n_calls, "held for the user, saved project left open")
+core.resolve_waiting("new", confirmed=True)
+ok(api.project.calls[-2][0] == "close" and api.project.calls[-1][0] == "create"
+   and "Torus" in api.project.calls[-1][1], "New project chosen -> closed, opened Torus")
 core.on_project_ready()
 ok(api.project.meta.get("key") == "Torus", "Torus project tagged")
 api.project.meta["key"] = "Saya"
+
+print("== New projects start from the PBR Metallic Roughness template")
+_mesh = getattr(api.project, "mesh", ""); tdir = tempfile.mkdtemp()
+for n in ("PBR - Metallic Roughness Alpha-blend.spt", "PBR - Metallic Roughness.spt", "Unreal UDIM.spt"):
+    open(os.path.join(tdir, n), "w").close()
+os.environ["SHIPMESH_PAINTER_TEMPLATES"] = tdir
+ok(os.path.basename(plugin.find_template()) == "PBR - Metallic Roughness.spt", "plain PBR template picked")
+api.project.close(); core.create_project(__file__, "Tmpl")
+ok(os.path.basename(api.project.template or "") == "PBR - Metallic Roughness.spt", "create() gets the template")
+os.environ["SHIPMESH_PAINTER_TEMPLATES"] = tempfile.mkdtemp()
+_dirs = plugin.template_dirs; plugin.template_dirs = lambda: [os.environ["SHIPMESH_PAINTER_TEMPLATES"]]
+api.project.close(); core.create_project(__file__, "Tmpl2")
+ok(api.project.template is None, "no template found -> created without one")
+plugin.template_dirs = _dirs; del os.environ["SHIPMESH_PAINTER_TEMPLATES"]
+core.on_project_ready(); api.project.meta["key"] = "Saya"; api.project.mesh = _mesh
 
 print("== Painter -> Blender textures")
 for o in C.view_layer.objects: o.select_set(o == katana)
@@ -306,6 +334,45 @@ ok("BaseColor" in bc.filepath and bc.colorspace_settings.name == "sRGB", f"Base 
 ok("Roughness" in bsdf.inputs["Roughness"].links[0].from_node.image.filepath, "Roughness = roughness map")
 ok(link_textures.is_directx_normal("A_Normal_DirectX.png") and not link_textures.is_directx_normal("A_Normal.png"),
    "DirectX normal detected")
+
+print("== Painter asks Blender: Get mesh / Show in Blender")
+k = katana.get(link_blender.SOURCE_PROP)
+api.project.meta["key"] = k; link_blender.poll()
+core.waiting = None
+for pth, _m in plugin.receive("painter"): plugin.done(pth)
+for pth, _m in plugin.receive("blender"): plugin.done(pth)
+S.link_auto_receive = False
+ok(core.request_mesh() == k, f"request sent for '{k}'")
+link_blender.poll()
+got = [m for _p, m in plugin.receive("painter") if m.get("action") == "mesh"]
+ok(got and got[-1].get("key") == k, "Blender answered at once (even with Auto-receive off) with the mesh")
+for o in C.view_layer.objects: o.select_set(False)
+ok(core.show_in_blender() == k, "show request sent")
+link_blender.poll()
+ok(katana.select_get() and C.view_layer.objects.active == katana, "katana selected in Blender")
+api.project.meta["key"] = "NotHere"
+core.request_mesh(); link_blender.poll()
+ok("no objects" in link_blender.state["last"], f"unknown model explained: {link_blender.state['last']}")
+S.link_auto_receive = True
+for pth, _m in plugin.receive("painter"): plugin.done(pth)
+api.project.meta["key"] = k
+
+print("== Painter -> Unreal / Unity straight")
+k = api.project.meta.get("key")
+import shutil as _sh
+_main = os.path.join(plugin.asset_dir(k), k + ".fbx")
+for tag in ("unreal", "unity"):
+    if os.path.isfile(_main): _sh.copyfile(_main, os.path.join(plugin.asset_dir(k), f"{k}.{tag}.fbx"))
+mats = core.send_to_engine("unreal")
+um = [m for _p, m in plugin.receive("unreal")]
+ok(um and um[-1]["mesh"].endswith(f"{k}.unreal.fbx"), "Unreal gets the mesh Blender made for Unreal")
+ok(mats and all({"albedo", "normal", "roughness", "metalness"} <= set(m) for m in mats)
+   and not any("Height" in v for m in mats for v in m.values() if isinstance(v, str) and v.endswith(".png") and "height" in v.lower()),
+   f"maps sorted per texture set: {[sorted(m) for m in mats]}")
+core.send_to_engine("unity")
+ok([m for _p, m in plugin.receive("unity")][-1]["mesh"].endswith(f"{k}.unity.fbx"), "Unity gets its own mesh")
+for app in ("unreal", "unity"):
+    for pth, _m in plugin.receive(app): plugin.done(pth)
 
 print("== Blocked by errors")
 for o in C.view_layer.objects: o.select_set(o == katana)  # the selection is what gets sent

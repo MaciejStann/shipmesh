@@ -209,6 +209,15 @@ ok(not any(i.severity == "ERROR" for i in S.issues),
 sys.path.insert(0, _T)
 from fakeui import draw_all
 draw_all(sfe.ui.classes, C, ok)
+from fakeui import FakeSelf
+for sev in ("ERROR", "WARNING"):
+    fs = FakeSelf(); fs.severity = sev
+    try:
+        sfe.operators.SHIPMESH_OT_show_issues.draw(fs, C); ok(True, f"issue popup draws ({sev})")
+    except Exception as ex:  # noqa
+        ok(False, f"issue popup ({sev}): {ex!r}")
+    tip = sfe.operators.SHIPMESH_OT_show_issues.description(C, fs)
+    ok(isinstance(tip, str) and tip, f"hover text ({sev}): {tip.splitlines()[0]}")
 
 print("\n== 10. Unregister")
 sfe.unregister()

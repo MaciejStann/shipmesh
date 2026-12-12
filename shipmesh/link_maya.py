@@ -268,8 +268,7 @@ def launch_if_needed():
     _launched[0] = time.time()
     # A clean environment: Blender's own Python/Qt variables must not leak into Maya,
     # which has its own Python and Qt and can quit at start when it picks up Blender's.
-    env = {k: v for k, v in os.environ.items()
-           if not k.upper().startswith(("PYTHON", "QT_", "QML", "BLENDER", "TCL_", "TK_"))}
+    env = link.clean_env()
     try:
         proc = subprocess.Popen([exe], cwd=os.path.dirname(exe), env=env, close_fds=True,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,

@@ -293,6 +293,14 @@ class SHIPMESH_Settings(PropertyGroup):
         items=[("REAL", "Real size", "1 m in Blender = 100 cm in Maya (true size, what game engines expect)"),
                ("UNIT", "1 unit = 1 unit", "1 Blender unit = 1 Maya unit (cm): the model looks 100x smaller "
                                           "in Maya than real size")])
+    ue_project: StringProperty(
+        name="Unreal project", subtype="FILE_PATH",
+        description="The .uproject that opens when Unreal is closed. Empty = ShipMesh's own empty project "
+                    "(Documents/Unreal Projects/ShipMesh_Link, made on first use)")
+    unity_project: StringProperty(
+        name="Unity project", subtype="DIR_PATH",
+        description="Unity project folder to send to. Empty = ShipMesh's own empty project "
+                    "(Documents/Unity Projects/ShipMesh_Link, made on first use)")
     maya_auto_receive: BoolProperty(
         name="Auto-receive", default=True, description="Bring in what Maya sends as soon as it arrives")
     zb_script: EnumProperty(
@@ -322,13 +330,26 @@ class SHIPMESH_Preferences(bpy.types.AddonPreferences):
                                description="Send / receive buttons for ZBrush in Blender's top bar")
     quick_maya: BoolProperty(name="Maya", default=False,
                              description="Send / receive buttons for Maya in Blender's top bar")
+    marmoset_exe: StringProperty(
+        name="Marmoset Toolbag", subtype="FILE_PATH",
+        description="Marmoset Toolbag 5 executable (toolbag.exe). Empty = default install location")
+    c4d_exe: StringProperty(
+        name="Cinema 4D", subtype="FILE_PATH",
+        description="Cinema 4D executable. Empty = the newest installed version")
+    quick_c4d: BoolProperty(name="C4D", default=True,
+                            description="Send button for Cinema 4D in Blender's top bar (shown when C4D is installed)")
+    quick_marmoset: BoolProperty(name="Marmoset", default=True,
+                                 description="Send button for Marmoset Toolbag in Blender's top bar "
+                                             "(shown when Toolbag is installed)")
 
     def draw(self, context):
         self.layout.prop(self, "painter_exe")
+        self.layout.prop(self, "marmoset_exe")
+        self.layout.prop(self, "c4d_exe")
         draw_quick_toggles(self.layout, self)
 
 
-QUICK_APPS = ("painter", "zbrush", "maya")
+QUICK_APPS = ("painter", "zbrush", "maya", "marmoset", "c4d")
 
 
 def draw_quick_toggles(layout, prefs):

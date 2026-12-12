@@ -17,7 +17,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix
 
-from . import goz, link_textures
+from . import goz, link, link_textures
 
 KEY_PROP = "shipmesh_goz"                  # GoZ name the object travels under
 GROUPS_PROP = "shipmesh_goz_groups"        # {polygroup id: material name} from the last send
@@ -298,17 +298,17 @@ def send(objects, what=("uv", "groups", "polypaint"), script="SHIPMESH"):
 
 def _launch_zbrush(exe, script):
     if sys.platform == "darwin":
-        subprocess.Popen(["open", "-a", exe, script])
+        subprocess.Popen(["open", "-a", exe, script], env=link.clean_env())
     else:
-        subprocess.Popen([exe, script], cwd=os.path.dirname(exe),
+        subprocess.Popen([exe, script], cwd=os.path.dirname(exe), env=link.clean_env(),
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _launch(exe):
     if sys.platform == "darwin":
-        subprocess.Popen(["open", exe])
+        subprocess.Popen(["open", exe], env=link.clean_env())
     else:
-        subprocess.Popen([exe], cwd=os.path.dirname(exe),
+        subprocess.Popen([exe], cwd=os.path.dirname(exe), env=link.clean_env(),
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

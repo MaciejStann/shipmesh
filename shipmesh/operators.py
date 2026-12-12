@@ -7,7 +7,7 @@ from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator
 from bpy_extras.io_utils import ExportHelper
 
-from . import checks, export_core, link, link_blender, link_maya, materials, naming, props, zbrush_link
+from . import checks, export_core, link, link_blender, link_maya, link_marmoset, link_c4d, link_unreal, link_unity, materials, naming, props, zbrush_link
 from .checks import ERROR
 
 
@@ -259,6 +259,7 @@ class SHIPMESH_OT_send_to_painter(Operator):
             return {"CANCELLED"}
         prev_mode = _ensure_object_mode(context)
         try:
+            objects = link_blender.painter_set(context, settings, objects)[0]  # whole character
             issues = export_core.scan(context, settings, objects)
             errors = [i for i in issues if i.severity == ERROR]
             if errors and settings.block_on_errors:
@@ -345,7 +346,10 @@ class SHIPMESH_OT_link_receive(Operator):
     @classmethod
     def description(cls, context, props):
         return {"painter": "Take in what Painter sent now (textures, mesh)",
-                "maya": "Take in what Maya sent now"}.get(props.source, cls.bl_description)
+                "maya": "Take in what Maya sent now",
+                "unreal": "Take in the meshes Unreal sent (ShipMesh > Send selected to Blender in Unreal)",
+                "unity": "Take in the meshes Unity sent (ShipMesh > Send selection to Blender in Unity)",
+                }.get(props.source, cls.bl_description)
 
     def execute(self, context):
         only = (lambda m: m.get("from") == self.source) if self.source else None
@@ -405,6 +409,205 @@ class SHIPMESH_OT_send_to_maya(Operator):
                 link_blender.log("Maya: " + why)
         self.report({"INFO"} if ok else {"ERROR"}, msg)
         return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class SHIPMESH_OT_send_to_marmoset(Operator):
+    bl_idname = "shipmesh.send_to_marmoset"
+    bl_label = "Send to Marmoset"
+    bl_description = ("Send to Marmoset Toolbag 5. Render: the mesh with its textures into the scene "
+                      "(sending again swaps it in place). Bake: *_low and *_high into a Baker")
+    bl_options = {"REGISTER"}
+
+    mode: EnumProperty(name="Mode", items=(
+        ("RENDER", "Render", "Mesh and textures into the scene"),
+        ("BAKE", "Bake", "*_low and *_high into a Baker object, paired by name")), default="RENDER")
+
+    poll = classmethod(_export_poll)
+
+    def execute(self, context):
+        settings = _settings(context)
+        objects = list(context.selected_objects) if self.mode == "BAKE" else _ensure_export_set(context)
+        objects = [o for o in objects if o.type == "MESH"]
+        if not objects:
+            self.report({"ERROR"}, "Nothing to send - select meshes")
+            return {"CANCELLED"}
+        prev_mode = _ensure_object_mode(context)
+        try:
+            ok, msg, _key = link_marmoset.send(context, settings, objects, self.mode)
+        finally:
+            if prev_mode == "EDIT_MESH" and context.view_layer.objects.active is not None:
+                bpy.ops.object.mode_set(mode="EDIT")
+        if ok:
+            prefs = props.preferences(context)
+            _started, why = link_marmoset.launch_if_needed(prefs.marmoset_exe if prefs else "")
+            if why:
+                msg += " - " + why
+        self.report({"INFO"} if ok else {"ERROR"}, msg)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class SHIPMESH_OT_send_to_c4d(Operator):
+    bl_idname = "shipmesh.send_to_c4d"
+    bl_label = "Send to Cinema 4D"
+    bl_description = ("Send the export set to Cinema 4D as FBX with its textures. "
+                      "Sending again swaps it in place; your C4D material edits stay")
+    bl_options = {"REGISTER"}
+
+    poll = classmethod(_export_poll)
+
+    def execute(self, context):
+        settings = _settings(context)
+        objects = [o for o in _ensure_export_set(context) if o.type == "MESH"]
+        if not objects:
+            self.report({"ERROR"}, "Nothing to send - select meshes")
+            return {"CANCELLED"}
+        prev_mode = _ensure_object_mode(context)
+        try:
+            ok, msg, _key = link_c4d.send(context, settings, objects)
+        finally:
+            if prev_mode == "EDIT_MESH" and context.view_layer.objects.active is not None:
+                bpy.ops.object.mode_set(mode="EDIT")
+        if ok:
+            prefs = props.preferences(context)
+            _started, why = link_c4d.launch_if_needed(prefs.c4d_exe if prefs else "")
+            if why:
+                msg += " - " + why
+        self.report({"INFO"} if ok else {"ERROR"}, msg)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class SHIPMESH_OT_install_c4d_link(Operator):
+    bl_idname = "shipmesh.install_c4d_link"
+    bl_label = "Install C4D Plugin"
+    bl_description = "Copy the ShipMesh Link plugin into the plugins folder of every Cinema 4D version"
+
+    def execute(self, context):
+        try:
+            paths = link_c4d.install()
+        except OSError as ex:
+            self.report({"ERROR"}, f"Could not install: {ex}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Installed for {len(paths)} Cinema 4D version(s) - restart Cinema 4D once")
+        return {"FINISHED"}
+
+
+class SHIPMESH_OT_send_to_unreal(Operator):
+    bl_idname = "shipmesh.send_to_unreal"
+    bl_label = "Send to Unreal"
+    bl_description = ("Send the export set to the open Unreal Engine 5 editor: imported into "
+                      "/Game/ShipMesh/<name> with materials and textures, reimported over it next time")
+    bl_options = {"REGISTER"}
+
+    poll = classmethod(_export_poll)
+
+    def execute(self, context):
+        settings = _settings(context)
+        objects = [o for o in _ensure_export_set(context) if o.type == "MESH"]
+        if not objects:
+            self.report({"ERROR"}, "Nothing to send - select meshes")
+            return {"CANCELLED"}
+        if not link_unreal.installed():
+            self.report({"ERROR"}, "Install the Unreal script first (Link > Unreal Engine)")
+            return {"CANCELLED"}
+        prev_mode = _ensure_object_mode(context)
+        try:
+            ok, msg, _key = link_unreal.send(context, settings, objects)
+        finally:
+            if prev_mode == "EDIT_MESH" and context.view_layer.objects.active is not None:
+                bpy.ops.object.mode_set(mode="EDIT")
+        if ok:
+            _started, why = link_unreal.launch_if_needed(settings.ue_project)
+            if why:
+                msg += " - " + why
+                link_blender.log("Unreal: " + why)
+        self.report({"INFO"} if ok else {"ERROR"}, msg)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class SHIPMESH_OT_install_unreal_link(Operator):
+    bl_idname = "shipmesh.install_unreal_link"
+    bl_label = "Install Unreal Script"
+    bl_description = ("Copy the ShipMesh Link script into Documents/UnrealEngine/Python, where every "
+                      "project's editor runs it. The project needs the Python Editor Script Plugin")
+
+    def execute(self, context):
+        try:
+            path = link_unreal.install()
+        except OSError as ex:
+            self.report({"ERROR"}, f"Could not install: {ex}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Installed {path} - restart the Unreal editor once")
+        return {"FINISHED"}
+
+
+class SHIPMESH_OT_unreal_enable_python(Operator):
+    bl_idname = "shipmesh.unreal_enable_python"
+    bl_label = "Enable Python in Project"
+    bl_description = ("Switch on Python Editor Script Plugin and Editor Scripting Utilities in the "
+                      "project's .uproject (a backup is saved next to it). Close the project in Unreal first")
+
+    def execute(self, context):
+        path = link_unreal.project_path(_settings(context).ue_project)
+        if not path:
+            self.report({"ERROR"}, "No Unreal project found")
+            return {"CANCELLED"}
+        if link_unreal._editor_running():
+            self.report({"ERROR"}, "Close Unreal first - it rewrites the .uproject when it quits")
+            return {"CANCELLED"}
+        try:
+            changed = link_unreal.enable_plugins(path)
+        except (OSError, ValueError) as ex:
+            self.report({"ERROR"}, f"Could not edit {path}: {ex}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Enabled {', '.join(changed)} in {os.path.basename(path)}" if changed
+                    else "Already enabled")
+        return {"FINISHED"}
+
+
+class SHIPMESH_OT_send_to_unity(Operator):
+    bl_idname = "shipmesh.send_to_unity"
+    bl_label = "Send to Unity"
+    bl_description = ("Send the export set to Unity: copied with its textures into Assets/ShipMesh/<name> "
+                      "and placed in the scene once; sending again updates it in place")
+    bl_options = {"REGISTER"}
+
+    poll = classmethod(_export_poll)
+
+    def execute(self, context):
+        settings = _settings(context)
+        objects = [o for o in _ensure_export_set(context) if o.type == "MESH"]
+        if not objects:
+            self.report({"ERROR"}, "Nothing to send - select meshes")
+            return {"CANCELLED"}
+        prev_mode = _ensure_object_mode(context)
+        try:
+            ok, msg, _key = link_unity.send(context, settings, objects, settings.unity_project)
+        finally:
+            if prev_mode == "EDIT_MESH" and context.view_layer.objects.active is not None:
+                bpy.ops.object.mode_set(mode="EDIT")
+        if ok:
+            _started, why = link_unity.launch_if_needed(settings.unity_project)
+            if why:
+                msg += " - " + why
+                link_blender.log("Unity: " + why)
+        self.report({"INFO"} if ok else {"ERROR"}, msg)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
+class SHIPMESH_OT_install_marmoset_link(Operator):
+    bl_idname = "shipmesh.install_marmoset_link"
+    bl_label = "Install Marmoset Plugin"
+    bl_description = ("Copy the ShipMesh Link plugin into Toolbag 5's user plugin folder. "
+                      "In Toolbag it shows up as Plugins > ShipMesh Link")
+
+    def execute(self, context):
+        try:
+            path = link_marmoset.install()
+        except OSError as ex:
+            self.report({"ERROR"}, f"Could not install: {ex}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Installed {path} - in Toolbag: Plugins > Refresh, then ShipMesh Link")
+        return {"FINISHED"}
 
 
 class SHIPMESH_OT_install_maya_link(Operator):
@@ -501,6 +704,55 @@ class SHIPMESH_OT_select_issue(Operator):
         bm.select_flush_mode()
         bmesh.update_edit_mesh(obj.data)
         self.report({"INFO"}, f"Selected {len(idx)} {domain.lower()}(s) on {obj.name}")
+        return {"FINISHED"}
+
+
+class SHIPMESH_OT_show_issues(Operator):
+    bl_idname = "shipmesh.show_issues"
+    bl_label = "Problems"
+    bl_description = "List them. Click one to select its object"
+
+    severity: StringProperty(options={"HIDDEN"})
+
+    @classmethod
+    def description(cls, context, props):
+        """Hover: what the problems are, without clicking."""
+        s = _settings(context)
+        items = [it for it in s.issues if it.severity == props.severity]
+        if not items:
+            return "No problems found"
+        lines = [f"- {it.obj_name}: {it.message}" if it.obj_name else f"- {it.message}" for it in items[:12]]
+        if len(items) > 12:
+            lines.append(f"...and {len(items) - 12} more")
+        lines.append("Click: list with buttons to select them")
+        return "\n".join(lines)
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_popup(self, width=460)
+
+    def draw(self, context):
+        s = _settings(context)
+        items = [(i, it) for i, it in enumerate(s.issues) if it.severity == self.severity]
+        layout = self.layout
+        word = "Errors" if self.severity == "ERROR" else "Warnings"
+        layout.label(text=f"{word} ({len(items)})", icon="CANCEL" if self.severity == "ERROR" else "ERROR")
+        if not items:
+            layout.label(text="None - all good", icon="CHECKMARK")
+            return
+        col = layout.column(align=True)
+        for idx, it in items[:30]:
+            row = col.row(align=True)
+            row.alert = self.severity == "ERROR"
+            text = f"{it.obj_name}: {it.message}" if it.obj_name else it.message
+            op = row.operator("shipmesh.issue_info", text=text, emboss=False)
+            op.index = idx
+            if it.can_select:
+                op = row.operator("shipmesh.select_issue", text="", icon="RESTRICT_SELECT_OFF")
+                op.index = idx
+        if len(items) > 30:
+            layout.label(text=f"...and {len(items) - 30} more (Check tab)")
+
+    def execute(self, context):
         return {"FINISHED"}
 
 
@@ -883,7 +1135,7 @@ class SHIPMESH_OT_apply_names(Operator):
         return {"FINISHED"}
 
 
-classes = (SHIPMESH_OT_scan, SHIPMESH_OT_rescan, SHIPMESH_OT_export, SHIPMESH_OT_export_file, SHIPMESH_OT_send_to_painter, SHIPMESH_OT_send_to_maya, SHIPMESH_OT_install_maya_link, SHIPMESH_OT_send_to_zbrush, SHIPMESH_OT_zbrush_receive, SHIPMESH_OT_link_receive, SHIPMESH_OT_copy_link_log,
-           SHIPMESH_OT_install_painter_link, SHIPMESH_OT_open_folder, SHIPMESH_OT_restore_selection, SHIPMESH_OT_select_issue, SHIPMESH_OT_issue_info,
+classes = (SHIPMESH_OT_scan, SHIPMESH_OT_rescan, SHIPMESH_OT_export, SHIPMESH_OT_export_file, SHIPMESH_OT_send_to_painter, SHIPMESH_OT_send_to_maya, SHIPMESH_OT_install_maya_link, SHIPMESH_OT_send_to_marmoset, SHIPMESH_OT_install_marmoset_link, SHIPMESH_OT_send_to_c4d, SHIPMESH_OT_install_c4d_link, SHIPMESH_OT_send_to_unreal, SHIPMESH_OT_install_unreal_link, SHIPMESH_OT_unreal_enable_python, SHIPMESH_OT_send_to_unity, SHIPMESH_OT_send_to_zbrush, SHIPMESH_OT_zbrush_receive, SHIPMESH_OT_link_receive, SHIPMESH_OT_copy_link_log,
+           SHIPMESH_OT_install_painter_link, SHIPMESH_OT_open_folder, SHIPMESH_OT_restore_selection, SHIPMESH_OT_select_issue, SHIPMESH_OT_show_issues, SHIPMESH_OT_issue_info,
            SHIPMESH_OT_select_material, SHIPMESH_OT_replace_material,
            SHIPMESH_OT_fix_duplicates, SHIPMESH_OT_assign_material, SHIPMESH_OT_new_fallback, SHIPMESH_OT_select_object, SHIPMESH_OT_apply_names)

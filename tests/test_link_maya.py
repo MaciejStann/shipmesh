@@ -95,6 +95,15 @@ ok(api.imports == [(m["fbx"], True)] and plugin.receive("maya") == [], "FBX impo
 ok(api.info["shipmesh_key"] == m["key"] and api.info["shipmesh_reply_to"] == link_blender.INSTANCE, "scene remembers")
 ok(plugin.read_status if False else plugin.alive("maya"), "Maya heartbeat")
 
+print("== Maya started by Blender swaps in a new scene right after the import -> imported again")
+n = len(api.imports)
+ok(core.on_new_scene() and len(api.imports) == n + 1 and api.imports[-1][0] == m["fbx"], "re-imported into the new scene")
+ok(api.info["shipmesh_key"] == m["key"], "new scene remembers the asset too")
+ok(not core.on_new_scene() and len(api.imports) == n + 1, "only once")
+core.started -= plugin.STARTUP_WINDOW + 1
+core.last_import = ({"fbx": m["fbx"]}, 0)
+ok(not core.on_new_scene(), "long after start: a new scene stays empty")
+
 print("== Maya sends back: geometry moved, materials kept unless asked")
 def edit(undo=False):
     for v in cube.data.vertices: v.co.z += (-0.5 if undo else 0.5)

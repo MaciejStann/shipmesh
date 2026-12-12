@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ShipMesh",
     "author": "Maciej Stankiewicz",
-    "version": (0, 16, 0),
+    "version": (0, 23, 0),
     "blender": (3, 6, 0),
     "location": "3D Viewport > Sidebar (N) > ShipMesh",
     "description": "Check & export game assets: material review, mesh/UV checks, naming, FBX export",
@@ -13,14 +13,14 @@ bl_info = {
 if "bpy" in locals():
     import importlib
     for _m in (checks, materials, naming, export_core, link, link_textures, goz, zbrush_link, fbx_merge, link_maya,  # noqa: F821
-               link_blender,
+               link_blender, link_marmoset, link_c4d, link_unreal, link_unity,
                props, operators, ui):
         importlib.reload(_m)
 
 import bpy
 
 from . import (checks, materials, naming, export_core, link, link_textures, goz, zbrush_link, fbx_merge, link_maya,
-               link_blender,
+               link_blender, link_marmoset, link_c4d, link_unreal, link_unity,
                props, operators, ui)
 
 _classes = props.classes + operators.classes + ui.classes

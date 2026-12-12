@@ -32,7 +32,7 @@ ShipMesh catches the problems that only show up after an asset leaves Blender - 
 - Warns when two objects would write the same file (case-insensitive, safe on Windows); optional block on errors
 
 ### Link
-Two-way bridges, in the spirit of GoB: no commands to type, nothing to click on the receiving side. Each app has its own collapsible panel in the **Link** tab, all laid out the same way: send button, what to send, what to take back.
+Bridges to seven apps, in the spirit of GoB: no commands to type, nothing to click on the receiving side. The **Link** tab has one row per installed app (status, Send, Receive) and a collapsible settings panel for each. Blender is the hub: a rigged character goes everywhere under one name, as one model.
 
 ![ShipMesh Link](docs/images/link.png)
 
@@ -41,6 +41,14 @@ Two-way bridges, in the spirit of GoB: no commands to type, nothing to click on 
 | **Substance Painter** | low poly (triangulated if you like) - new project, or the mesh replaced with strokes kept | textures wired into your materials, optionally the low poly too |
 | **Maya 2025+** | FBX in true size or 1:1, clean transforms: mesh + UVs, materials, rig, animation | the same objects updated (modifiers kept): mesh, materials, rig, animation |
 | **ZBrush** (GoZ) | SubTools: UVs, materials or face sets as polygroups, colour as polypaint | the sculpt, polygroups as face sets (and back onto the materials they came from), polypaint, texture / normal / displacement maps |
+| **Marmoset Toolbag 5** | *Render*: mesh + textures into the scene, swapped in place next time. *Bake*: `*_low` / `*_high` into a Baker (low to low when there is no high) | - |
+| **Cinema 4D 2024+** | mesh + textures under a null, swapped in place; your material edits stay | - |
+| **Unreal Engine 5** | static mesh in `/Game/ShipMesh/<name>`, material instances of `M_ShipMesh` with the textures, an actor in the level the first time; reimported next time | the selected static mesh (*ShipMesh > Send selected to Blender*) |
+| **Unity 2021.3+** | model + textures in `Assets/ShipMesh/<name>`, real Built-in / URP materials (metallic + smoothness made from roughness), placed in the scene the first time | the selection (*ShipMesh > Send selection to Blender*, adds the FBX Exporter package the first time) |
+
+Painter also sends straight to **Unreal** or **Unity** (*Engine* menu in its ShipMesh panel): textures exported now, with the mesh Blender made for that engine.
+
+Apps started from Blender get a clean environment (no Blender OCIO or Python variables). Unreal and Unity open ShipMesh's own empty project (`ShipMesh_Link`) unless you pick one.
 
 Every receive is one undo step, and every side has a *Copy log* button for bug reports.
 
@@ -50,7 +58,7 @@ Every receive is one undo step, and every side has a *Copy log* button for bug r
 
 Blender 4.2 or newer (tested on 4.2 LTS and 5.0).
 
-1. Download `shipmesh-0.16.0.zip` from [Releases](https://github.com/MaciejStann/shipmesh/releases).
+1. Download `shipmesh-0.23.0.zip` from [Releases](https://github.com/MaciejStann/shipmesh/releases).
 2. Drag the zip into Blender, or *Edit > Preferences > Get Extensions* > dropdown in the top right > *Install from Disk*.
 3. In the 3D Viewport press **N** and open the **ShipMesh** tab.
 
@@ -61,7 +69,7 @@ Blender 4.2 or newer (tested on 4.2 LTS and 5.0).
 1. **Scan** - select what you want to export and press *Scan Selection* (nothing selected = all visible meshes).
 2. **Check** tab - review materials and names, click an issue to jump to it.
 3. **Export** tab - pick the mode, target and scale, press *Export FBX*.
-4. **Link** tab - or send the asset to Painter, Maya or ZBrush.
+4. **Link** tab - or send the asset to Painter, ZBrush, Maya, Marmoset, Cinema 4D, Unreal or Unity.
 
 ## Link setup
 
@@ -84,7 +92,19 @@ Nothing to install in ZBrush - ShipMesh speaks ZBrush's own GoZ protocol and reg
 - **Back**: *GoZ* (active SubTool), *All* or *Visible* in ZBrush's Tool palette. Unknown SubTools land in *ShipMesh from ZBrush*. Keep SubTool names unique.
 - If GoB is on too, objects arrive twice - ShipMesh warns about it.
 
-Exchange folder for Painter and Maya: `%LOCALAPPDATA%/ShipMesh/Link` on Windows (override with `SHIPMESH_LINK_DIR`). Messages are small JSON files written atomically and wait while the other app is closed. Nothing listens on the network.
+### Marmoset Toolbag 5
+*Link > Marmoset Toolbag > Install Marmoset Plugin* (Toolbag's user plugin folder, no admin rights). In Toolbag run *Plugins > ShipMesh Link* once per session; when Toolbag is closed, Blender starts it with the plugin running.
+
+### Cinema 4D
+*Link > Cinema 4D > Install C4D Plugin* (every C4D version found), restart C4D once. It loads by itself from then on.
+
+### Unreal Engine 5
+*Link > Unreal Engine > Install Unreal Script* (`Documents/UnrealEngine/Python`, used by every project; your own `init_unreal.py` lines are kept). Send opens `ShipMesh_Link`, an empty project with Python on, unless you pick a project; *Enable Python in Project* switches the needed plugins on in a picked `.uproject`.
+
+### Unity
+Nothing to install: Send puts `ShipMeshLink.cs` into the project's `Assets/Editor` and opens the project (default: an empty `ShipMesh_Link`) with the matching Unity from Unity Hub.
+
+Exchange folder for every Link: `%LOCALAPPDATA%/ShipMesh/Link` on Windows (override with `SHIPMESH_LINK_DIR`). Messages are small JSON files written atomically and wait while the other app is closed. Nothing listens on the network.
 
 ## Tests
 

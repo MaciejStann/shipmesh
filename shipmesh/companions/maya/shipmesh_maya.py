@@ -18,8 +18,9 @@ import time
 import uuid
 
 APP = "maya"
-PLUGIN_VERSION = "0.12.2"  # bumped with every change; Blender updates the installed copy
+PLUGIN_VERSION = "0.13.1"  # bumped with every change; Blender updates the installed copy
 POLL_MS = 1000
+STARTUP_WINDOW = 180  # seconds: a new scene opened this soon after start gets the last import again
 PROTOCOL = 1
 ALIVE_SECONDS = 5.0
 WINDOW = "ShipMeshLinkWorkspace"
@@ -44,8 +45,15 @@ def root():
     return os.path.join(base, "ShipMesh", "Link")
 
 
+_TRANSLIT = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE"})
+
+
 def safe_key(key):
-    key = re.sub(r"[^A-Za-z0-9_.-]+", "_", (key or "").strip()).strip("._")
+    """Asset key usable as a folder name ('Pianka Żółta' -> 'Pianka_Zolta')."""
+    import unicodedata
+    key = (key or "").strip().translate(_TRANSLIT)
+    key = unicodedata.normalize("NFKD", key).encode("ascii", "ignore").decode("ascii")
+    key = re.sub(r"[^A-Za-z0-9_.-]+", "_", key).strip("._")
     return key or "asset"
 
 
@@ -205,6 +213,21 @@ class LinkCore:
         self.api = api
         self.log = log
         self.take = {k for k, _label, on in OPTIONS if on}
+        self.started = time.time()
+        self.last_import = None  # (message, time) while Maya may still swap the scene
+
+    def on_new_scene(self):
+        """Maya started by Blender imports the mesh, then its start (Home screen > New scene,
+        a default scene, a template) swaps in an empty scene. Import it again into that one."""
+        if not self.last_import:
+            return False
+        msg, _when = self.last_import
+        self.last_import = None
+        if time.time() - self.started > STARTUP_WINDOW:
+            return False
+        self.log(f"Maya opened a new scene - importing '{msg.get('key') or 'asset'}' again")
+        self.handle_scene(msg, remember=False)
+        return True
 
     def poll(self):
         try:
@@ -221,7 +244,7 @@ class LinkCore:
                 self.log(f"Could not import: {ex}")
             done(path)
 
-    def handle_scene(self, msg):
+    def handle_scene(self, msg, remember=True):
         fbx = msg.get("fbx", "")
         if not os.path.isfile(fbx):
             self.log(f"File not found: {fbx}")
@@ -234,6 +257,8 @@ class LinkCore:
         self.api.scene_set("shipmesh_blend", msg.get("blend") or "")
         self.api.scene_set("shipmesh_units", msg.get("units") or "REAL")
         self.log(f"'{key}' from Blender: {', '.join(sorted(msg.get('names') or {})) or 'objects'}")
+        if remember and time.time() - self.started < STARTUP_WINDOW:
+            self.last_import = (msg, time.time())
 
     def send_to_blender(self, nodes=None):
         nodes = list(nodes or self.api.selection())
@@ -281,7 +306,19 @@ class LinkPlugin:
         self.timer.timeout.connect(self._tick)
         self.timer.start(POLL_MS)
         self._menu()
+        self.jobs = []
+        for event in ("NewSceneOpened", "SceneOpened"):
+            try:
+                self.jobs.append(cmds.scriptJob(event=[event, self._scene_swapped]))
+            except Exception:  # noqa: BLE001
+                pass
         self.log(f"ShipMesh Link {PLUGIN_VERSION} ready")
+
+    def _scene_swapped(self):
+        try:  # after Maya has finished opening it
+            self.QtCore.QTimer.singleShot(500, self.core.on_new_scene)
+        except Exception as ex:  # noqa: BLE001
+            self.log(f"Link error: {ex}")
 
     def _menu(self):
         """Own top menu: Maya builds its stock menus lazily and can drop items added to them."""
@@ -344,6 +381,13 @@ class LinkPlugin:
     def log(self, text):
         line = time.strftime("%H:%M:%S ") + text
         print("[ShipMesh Link]", text)
+        try:  # on disk too, so a problem can be read afterwards
+            path = os.path.join(root(), "logs", "maya.log")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d ") + line + "\n")
+        except OSError:
+            pass
         self.lines = (self.lines + [line])[-200:]
         try:
             if self.log_field and self.cmds.scrollField(self.log_field, exists=True):
@@ -362,6 +406,11 @@ class LinkPlugin:
 
     def shutdown(self):
         self.timer.stop()
+        for job in getattr(self, "jobs", []):
+            try:
+                self.cmds.scriptJob(kill=job, force=True)
+            except Exception:  # noqa: BLE001
+                pass
         try:
             write_status(APP, {"closed": True, "plugin": PLUGIN_VERSION})
         except OSError:

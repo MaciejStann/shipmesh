@@ -126,12 +126,62 @@ def _redraw():
 # Sending
 # ---------------------------------------------------------------------------
 
+def _armature_of(o):
+    """The rig moving `o`: its own Armature modifier, a bone/armature parent, or the rig of a
+    mesh it is parented to (eyes parented to the rigged body)."""
+    n = o
+    while n is not None:
+        if n.type == "ARMATURE":
+            return n
+        if n.type == "MESH":
+            arm = n.find_armature()
+            if arm is not None:
+                return arm
+        n = n.parent
+    return None
+
+
+_DEFAULT_NAMES = ("armature", "collection", "scene collection", "rig", "metarig")
+
+
+def _character_name(arm):
+    """A stable name for a rigged character: the rig's own name, else its collection's,
+    else the .blend file's. Blender's defaults ('Armature', 'Collection') do not count."""
+    plain = lambda n: n and n.split(".")[0].strip().lower() not in _DEFAULT_NAMES
+    if plain(arm.name):
+        return arm.name
+    for col in arm.users_collection:
+        if plain(col.name):
+            return col.name
+    stem = os.path.splitext(os.path.basename(bpy.data.filepath))[0]
+    return stem or arm.name
+
+
+def character_set(context, objects):
+    """(all visible meshes of the character, its name) when every object belongs to one
+    armature, else (objects, ""). Picking one part of a rig sends the whole character under
+    one name, so Painter keeps a single project instead of one per part."""
+    arms = {_armature_of(o) for o in objects} - {None}
+    if len(arms) != 1:
+        return list(objects), ""
+    arm = arms.pop()
+    parts = [o for o in context.view_layer.objects
+             if o.type == "MESH" and o.visible_get() and _armature_of(o) is arm]
+    parts += [o for o in objects if o not in parts]  # unrigged objects picked along with it
+    return parts, _character_name(arm)
+
+
 def painter_set(context, settings, objects):
-    """(objects Painter gets, asset key): the low polys in Low/High mode."""
+    """(objects Painter gets, asset key): the low polys in Low/High mode; the whole
+    character when the objects belong to one rig."""
     if settings.export_mode == "LOW_HIGH":  # Painter gets the low poly; the high is for the bake
         lows = export_core.lh_groups(objects)[0]
         objects = lows or objects
-    return list(objects), link.safe_key(export_core.default_stem(context, settings, objects))
+        return list(objects), link.safe_key(export_core.default_stem(context, settings, objects))
+    objects, name = character_set(context, objects)
+    if name and not settings.file_name.strip():
+        return objects, link.safe_key(name)
+    return objects, link.safe_key(export_core.default_stem(context, settings, objects))
 
 
 def other_parts(context, settings, objects):
@@ -168,7 +218,9 @@ def send_mesh(context, settings, objects):
     tag_sources(objects, key)
     link.send("painter", "mesh", {"key": key, "mesh": final, "alternates": alternates, "preserve_strokes": True,
                                   "reply_to": INSTANCE, "blend": bpy.data.filepath}, APP)
-    log(f"Sent '{key}' to Painter ({final})")
+    names = sorted(o.name for o in objects)
+    log(f"Sent '{key}' to Painter: {len(names)} part(s) {', '.join(names[:12])}"
+        f"{' ...' if len(names) > 12 else ''} ({final})")
     return True, state["last"], key
 
 
@@ -247,9 +299,9 @@ def ensure_painter(exe, wait=8.0):
 
 def launch_painter(exe):
     if sys.platform == "darwin" and exe.endswith(".app"):
-        subprocess.Popen(["open", "-a", exe])
+        subprocess.Popen(["open", "-a", exe], env=link.clean_env())
     else:
-        subprocess.Popen([exe], cwd=os.path.dirname(exe) or None)
+        subprocess.Popen([exe], cwd=os.path.dirname(exe) or None, env=link.clean_env())
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +353,50 @@ def handle(msg):
         if notes:
             text += " (" + "; ".join(notes) + ")"
         return text
+    if msg.get("action") == "mesh_back":
+        return import_back(msg.get("fbx") or "", msg.get("key") or "asset", msg.get("from") or "app")
+    if msg.get("action") == "request_mesh":
+        return _resend_mesh(msg.get("key") or "")
+    if msg.get("action") == "select":
+        return _select_asset(msg.get("key") or "")
     return f"Ignored '{msg.get('action')}' from {msg.get('from')}"
+
+
+REQUESTS = ("request_mesh", "select")  # Painter asks; done right away, whatever Auto-receive says
+
+
+def _resend_mesh(key):
+    objs = [o for o in source_objects(key) if o.visible_get()]
+    if not objs:
+        return f"Painter asked for '{key}', but no objects in this file were sent under that name"
+    scene = getattr(bpy.context, "scene", None) or bpy.data.scenes[0]
+    ok, msg, _k = send_mesh(bpy.context, scene.sfe, objs)
+    return msg if ok else f"Painter asked for '{key}': {msg}"
+
+
+def _select_asset(key):
+    objs = source_objects(key) or linked_objects(key)
+    if not objs:
+        return f"Painter asked to show '{key}', but it is not in this file"
+    vl = bpy.context.view_layer
+    for o in vl.objects:
+        o.select_set(False)
+    shown = [o for o in objs if o.name in vl.objects and o.visible_get()]
+    for o in shown:
+        o.select_set(True)
+    if shown:
+        vl.objects.active = shown[0]
+    wm = getattr(bpy.context, "window_manager", None)
+    for win in (wm.windows if wm else []):
+        for area in win.screen.areas:
+            if area.type == "VIEW_3D":
+                region = next((r for r in area.regions if r.type == "WINDOW"), None)
+                try:
+                    with bpy.context.temp_override(window=win, area=area, region=region):
+                        bpy.ops.view3d.view_selected()
+                except Exception:  # noqa: BLE001 - framing is a nicety
+                    pass
+    return f"Selected '{key}' ({len(shown)} object(s)) for Painter"
 
 
 KEY_PROP, MTIME_PROP = "shipmesh_link_key", "shipmesh_link_mtime"
@@ -377,6 +472,37 @@ def import_mesh(path, key="painter"):
     return f"{len(new)} object(s) from {os.path.basename(path)}"
 
 
+BACK_PROP = "shipmesh_back"  # "<app>:<key>" on objects brought back from an engine
+APP_NAMES = {"unreal": "Unreal", "unity": "Unity"}
+
+
+def import_back(path, key, app):
+    """A mesh sent back from Unreal or Unity: into 'ShipMesh from <App>', replacing what the
+    same app sent for this model before. The originals in the scene are not touched."""
+    name = APP_NAMES.get(app, app.title())
+    if not os.path.isfile(path):
+        return f"{name}: file not found: {path}"
+    tag = f"{app}:{key}"
+    for o in [o for o in bpy.data.objects if o.get(BACK_PROP) == tag]:
+        data = o.data
+        bpy.data.objects.remove(o)
+        if data is not None and getattr(data, "users", 1) == 0 and isinstance(data, bpy.types.Mesh):
+            bpy.data.meshes.remove(data)
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.fbx(filepath=path)
+    new = [o for o in bpy.data.objects if o not in before]
+    coll_name = f"ShipMesh from {name}"
+    coll = bpy.data.collections.get(coll_name) or bpy.data.collections.new(coll_name)
+    if coll.name not in bpy.context.scene.collection.children:
+        bpy.context.scene.collection.children.link(coll)
+    for o in new:
+        o[BACK_PROP] = tag
+        for c in list(o.users_collection):
+            c.objects.unlink(o)
+        coll.objects.link(o)
+    return f"{name}: '{key}' back in Blender ({len(new)} object(s) in '{coll_name}')"
+
+
 def receive_all(only=None):
     """Process the waiting messages (`only`: a test on the message). Returns the number handled."""
     count = 0
@@ -434,6 +560,8 @@ def poll():
         s = scene.sfe if scene is not None else None
 
         def auto(m):
+            if m.get("action") in REQUESTS:
+                return True
             return s is not None and (s.maya_auto_receive if m.get("action") == "scene" else s.link_auto_receive)
         if any(auto(m) for m in msgs):
             run_undoable(lambda: receive_all(auto), "ShipMesh: from Painter / Maya")
@@ -460,6 +588,24 @@ def poll():
 
 def start():
     auto_update_plugin()
+    try:
+        from . import link_marmoset
+        if link_marmoset.auto_update():
+            log("Marmoset plugin updated - in Toolbag run Plugins > ShipMesh Link again")
+    except OSError as ex:
+        log(f"Marmoset: could not update the plugin ({ex})")
+    try:
+        from . import link_c4d
+        if link_c4d.auto_update():
+            log("C4D plugin updated - restart Cinema 4D to load it")
+    except OSError as ex:
+        log(f"C4D: could not update the plugin ({ex})")
+    try:
+        from . import link_unreal
+        if link_unreal.auto_update():
+            log("Unreal script updated - restart the Unreal editor to load it")
+    except OSError as ex:
+        log(f"Unreal: could not update the script ({ex})")
     try:
         link_maya.auto_update()
     except OSError as ex:

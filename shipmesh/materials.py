@@ -76,10 +76,13 @@ def checker_modifiers(obj):
 
 
 class suspend_checker_modifiers:
-    """with suspend_checker_modifiers(objects, view_layer): ... - checker modifiers off."""
+    """with suspend_checker_modifiers(objects, view_layer): ... - checker modifiers off, and
+    Armature modifiers too: a rigged mesh goes out in its rest pose as a static mesh."""
 
     def __init__(self, objects, view_layer):
         self.mods = [m for o in objects for m in checker_modifiers(o)]
+        self.mods += [m for o in objects for m in getattr(o, "modifiers", [])
+                      if m.type == "ARMATURE" and m.show_viewport]
         self.view_layer = view_layer
 
     def __enter__(self):

@@ -504,16 +504,20 @@ def check_material_slots(obj, md, settings):
     return [Issue(ERROR, "material_slots", obj.name, msg, True)]
 
 
-@check("modifiers", "Modifiers", "Modifiers get applied; armature (skinned) meshes are not supported yet")
+@check("modifiers", "Modifiers", "Modifiers get applied; a rigged mesh goes out in its rest pose, without the rig")
 def check_modifiers(obj, md, settings):
     mods = [m for m in obj.modifiers if m.show_viewport]
     if not mods:
         return []
+    issues = []
     if any(m.type == "ARMATURE" for m in mods):
-        return [Issue(ERROR, "modifiers", obj.name,
-                      "Armature modifier - skeletal meshes are not supported yet (pose would be baked)")]
+        issues.append(Issue(WARNING, "modifiers", obj.name,
+                            "Rigged: goes out in its rest pose, without bones or skin weights"))
+        mods = [m for m in mods if m.type != "ARMATURE"]
+        if not mods:
+            return issues
     names = ", ".join(m.name for m in mods)
-    return [Issue(INFO, "modifiers", obj.name, f"Modifiers applied: {names}")]
+    return issues + [Issue(INFO, "modifiers", obj.name, f"Modifiers applied: {names}")]
 
 
 def run_checks(obj, md, settings, toggles, skip=()):

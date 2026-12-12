@@ -18,7 +18,7 @@ import time
 import uuid
 
 APP = "painter"
-PLUGIN_VERSION = "0.14.4"  # bumped with every change; Blender updates the installed copy
+PLUGIN_VERSION = "0.18.0"  # bumped with every change; Blender updates the installed copy
 BUSY_TIMEOUT = 120  # seconds without a reload callback before the Link unblocks itself
 META_CONTEXT = "shipmesh_link"
 POLL_MS = 1000
@@ -44,8 +44,15 @@ def root():
     return os.path.join(base, "ShipMesh", "Link")
 
 
+_TRANSLIT = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE"})
+
+
 def safe_key(key):
-    key = re.sub(r"[^A-Za-z0-9_.-]+", "_", (key or "").strip()).strip("._")
+    """Asset key usable as a folder name ('Pianka Żółta' -> 'Pianka_Zolta')."""
+    import unicodedata
+    key = (key or "").strip().translate(_TRANSLIT)
+    key = unicodedata.normalize("NFKD", key).encode("ascii", "ignore").decode("ascii")
+    key = re.sub(r"[^A-Za-z0-9_.-]+", "_", key).strip("._")
     return key or "asset"
 
 
@@ -127,6 +134,38 @@ def alive(app, max_age=ALIVE_SECONDS):
 # Logic (no Qt here, so it can be tested with a stand-in for the Painter API)
 # ---------------------------------------------------------------------------
 
+TEMPLATE_NAMES = ("PBR - Metallic Roughness.spt", "PBR - Metallic Roughness Alpha-blend.spt")
+
+
+def template_dirs():
+    """Painter's starter templates (next to the program) and the user's own shelf templates."""
+    out = []
+    exe_dir = os.path.dirname(sys.executable or "")
+    for base in (exe_dir, os.path.dirname(exe_dir)):
+        out.append(os.path.join(base, "resources", "starter_assets", "templates"))
+    docs = os.path.join(os.path.expanduser("~"), "Documents")
+    for app in ("Adobe Substance 3D Painter", "Substance 3D Painter"):
+        out.append(os.path.join(docs, "Adobe", app, "assets", "templates"))
+    extra = os.environ.get("SHIPMESH_PAINTER_TEMPLATES")
+    return ([extra] if extra else []) + out
+
+
+def find_template():
+    """The PBR Metallic Roughness template, as File > New uses by default; '' if not found."""
+    found = []
+    for d in template_dirs():
+        try:
+            found += [os.path.join(d, n) for n in os.listdir(d) if n.lower().endswith(".spt")]
+        except OSError:
+            continue
+    for want in TEMPLATE_NAMES:
+        hit = next((f for f in found if os.path.basename(f).lower() == want.lower()), None)
+        if hit:
+            return hit
+    return next((f for f in found if "metallic roughness" in os.path.basename(f).lower()
+                 and "udim" not in os.path.basename(f).lower()), "")
+
+
 class PainterAPI:
     """The parts of substance_painter that ShipMesh Link uses."""
 
@@ -147,6 +186,7 @@ class LinkCore:
     """
 
     def __init__(self, api, log=print, show_waiting=None, confirm=None):
+        self.last_sent = 0.0
         self.api = api
         self.log = log
         self.show_waiting = show_waiting or (lambda msg: None)
@@ -186,6 +226,12 @@ class LinkCore:
                 meta.set(name, value)
         except Exception as ex:  # noqa: BLE001
             self.log(f"Could not tag the project: {ex}")
+
+    def _set_meta(self, name, value):
+        try:
+            self.api.project.Metadata(META_CONTEXT).set(name, value)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _mesh_path(self):
         """The mesh the project was made from: Blender imports it when it has none of its materials."""
@@ -249,14 +295,10 @@ class LinkCore:
             self.waiting = (path, msg)  # that project is still opening: hold it, no question
             return False
         if self.current_key() == key:
-            self.reload(mesh, key, msg.get("preserve_strokes", True), msg.get("alternates") or [])
+            self.update(mesh, key, msg.get("preserve_strokes", True), msg.get("alternates") or [])
             return True
-        if not self._needs_saving():  # nothing to lose: just open the new asset
-            old = self.current_key() or "project"
-            self.api.project.close()
-            self.create_project(mesh, key)
-            self.log(f"Closed '{old}' (no unsaved changes)")
-            return True
+        # Another model while a project is open: always ask. Closing it on our own (even a
+        # saved one) looks like the painting vanished.
         self.waiting = (path, msg)
         self.show_waiting(msg)
         self.log(f"'{key}' arrived while '{self.current_key() or 'another project'}' is open - choose in the popup")
@@ -271,17 +313,52 @@ class LinkCore:
     # --- actions -------------------------------------------------------------
     def create_project(self, mesh, key):
         p = self.api.project
-        settings = p.Settings(normal_map_format=p.NormalMapFormat.OpenGL, import_cameras=False,
-                              auto_unwrap_settings=None)  # the mesh comes with UVs
+        extra = {}
+        ts = getattr(p, "TangentSpace", None)
+        if ts is not None and hasattr(ts, "PerFragment"):  # matches how Unity / Unreal read normal maps
+            extra["tangent_space_mode"] = ts.PerFragment
+        base = dict(normal_map_format=p.NormalMapFormat.OpenGL, import_cameras=False,
+                    auto_unwrap_settings=None)  # the mesh comes with UVs
+        try:
+            settings = p.Settings(**base, **extra)
+        except TypeError:  # an older Painter without that setting
+            settings = p.Settings(**base)
         self.pending_key = key
         self.created = (key, _mtime(mesh))
-        p.create(mesh_file_path=mesh, settings=settings)
-        self.log(f"New project from '{key}'")
+        template = find_template()
+        if template:  # same start as File > New with the PBR template: proper channels and layer
+            try:
+                p.create(mesh_file_path=mesh, template_file_path=template, settings=settings)
+            except (TypeError, ValueError) as ex:
+                self.log(f"Template not usable ({ex}), creating without it")
+                p.create(mesh_file_path=mesh, settings=settings)
+        else:
+            p.create(mesh_file_path=mesh, settings=settings)
+        self.log(f"New project from '{key}'" + (f" ({os.path.basename(template)})" if template else
+                                                 " (no PBR template found)"))
 
     def on_project_ready(self, _event=None):
         if self.pending_key:
             self._set_key(self.pending_key)
+            self._set_meta("variant", "main")  # made from the main FBX
             self.pending_key = None
+
+    @staticmethod
+    def _variant(path, main):
+        """'main' for the main FBX, else the tag in '<key>.<tag>.fbx'."""
+        if path == main:
+            return "main"
+        parts = os.path.basename(path).rsplit(".", 2)
+        return parts[1] if len(parts) == 3 else "main"
+
+    def update(self, mesh, key, preserve=True, alternates=()):
+        """Reload, trying first the copy that worked for this project last time: once a project
+        has taken one, Painter is not asked (and does not log a failure) for each of the others."""
+        cands = [mesh] + list(alternates)
+        known = self._meta("variant")
+        first = next((c for c in cands if self._variant(c, mesh) == known), mesh)
+        rest = [c for c in cands if c != first]
+        self.reload(first, key, preserve, rest, main=mesh)
 
     def reload(self, mesh, key, preserve=True, alternates=(), main=None):
         """Swap the mesh. With strokes kept, Painter wants the units of the FBX the project was
@@ -298,6 +375,7 @@ class LinkCore:
             self.busy = False
             if status == p.ReloadMeshStatus.SUCCESS:
                 self._set_key(key)
+                self._set_meta("variant", self._variant(mesh, main))
                 note = "" if mesh == main else f" (units of {os.path.basename(mesh)}, as the project's FBX)"
                 self.log(f"Mesh '{key}' updated{note}" + ("" if preserve else
                          " without stroke preservation (no units matched the project's FBX) - "
@@ -332,7 +410,15 @@ class LinkCore:
         mesh, key = msg.get("mesh", ""), msg.get("key") or "asset"
         self._remember_sender(msg)
         if choice == "replace":
-            self.reload(mesh, key, msg.get("preserve_strokes", True), msg.get("alternates") or [])
+            if self.current_key() != key and not confirmed:
+                made = os.path.basename(self._mesh_path()) or "another file"
+                if not self.confirm(f"This project was made from {made}, not from '{key}'.\n\nPainter can only "
+                                    "swap in the same model (the same parts, in the same units). Sending one "
+                                    "part, or another model, fails.\n\nTry anyway?"):
+                    self.log(f"'{key}' not put into this project - choose New project, or send the whole model "
+                             "the project was made from")
+                    return  # keep waiting
+            self.update(mesh, key, msg.get("preserve_strokes", True), msg.get("alternates") or [])
         elif choice == "new":
             p = self.api.project
             if not confirmed and p.needs_saving() and not self.confirm("The open project has unsaved changes. Close it anyway?"):
@@ -356,8 +442,39 @@ class LinkCore:
                                      "reply_to": self._meta("reply_to") or "", "blend": self._meta("blend") or "",
                                      "mesh": self._mesh_path(), "with_mesh": bool(with_mesh)})
         extra = " + low poly" if with_mesh else ""
+        self.last_sent = time.time()
         self.log(f"Sent {sum(len(v) for v in sets.values())} texture(s){extra} to Blender")
         return sets
+
+    def _to_blender(self, action, extra=None):
+        key = self.current_key()
+        if not key:
+            self.log("Not a ShipMesh project - send it from Blender first")
+            return None
+        if not alive("blender"):
+            self.log("Blender is not running")
+            return None
+        send("blender", action, dict({"key": key, "reply_to": self._meta("reply_to") or "",
+                                      "blend": self._meta("blend") or ""}, **(extra or {})))
+        return key
+
+    def request_mesh(self):
+        """Ask Blender to send this project's objects again (mesh update, painting kept)."""
+        key = self._to_blender("request_mesh")
+        if key:
+            self.log(f"Asked Blender for the current '{key}' mesh")
+        return key
+
+    def show_in_blender(self):
+        """Ask Blender to select and frame this project's objects."""
+        key = self._to_blender("select")
+        if key:
+            self.log(f"Asked Blender to select '{key}'")
+        return key
+
+    def textures_dir(self):
+        key = self.current_key()
+        return os.path.join(asset_dir(key), "textures") if key else ""
 
     def _export_ok(self, status):
         st = self.api.export.ExportStatus
@@ -369,7 +486,9 @@ class LinkCore:
         if self._export_ok(event.status):
             self.send_textures(event.textures)
 
-    def export_for_blender(self, with_mesh=False):
+    def _export_textures(self):
+        """Export every texture set with the PBR Metallic Roughness preset. Returns Painter's
+        {(texture set, stack): [paths]} or None."""
         if not self.api.project.is_open():
             self.log("Open a project first")
             return None
@@ -394,10 +513,59 @@ class LinkCore:
         if not self._export_ok(result.status):
             self.log(f"Export failed: {result.message}")
             return None
+        return result.textures
+
+    # file name part -> map kind the engines' Links understand
+    MAP_KINDS = (("basecolor", "albedo"), ("normal", "normal"), ("roughness", "roughness"),
+                 ("metallic", "metalness"), ("opacity", "alpha"))
+
+    @classmethod
+    def engine_materials(cls, textures):
+        """[{name: texture set, albedo/normal/roughness/metalness/alpha: path}] from an export."""
+        out = {}
+        for (texture_set, _stack), paths in textures.items():
+            entry = out.setdefault(texture_set, {"name": texture_set})
+            for path in paths:
+                low = os.path.basename(path).lower().replace("_", "").replace(" ", "")
+                for part, kind in cls.MAP_KINDS:
+                    if part in low and kind not in entry:
+                        entry[kind] = path
+                        break
+        return list(out.values())
+
+    def send_to_engine(self, app):
+        """Painter -> Unreal / Unity straight: textures exported now, the mesh Blender made for that
+        engine (its axes and scale). The engine's Link must be set up once from Blender."""
+        key = self.current_key()
+        if not key:
+            self.log("Not a ShipMesh project - send it from Blender first")
+            return None
+        tag = {"unreal": "unreal", "unity": "unity"}[app]
+        mesh = os.path.join(asset_dir(key), f"{key}.{tag}.fbx")
+        if not os.path.isfile(mesh):
+            mesh = self._mesh_path()
+        if not os.path.isfile(mesh):
+            self.log("Mesh not found on disk - send it from Blender again")
+            return None
+        textures = self._export_textures()
+        if textures is None:
+            return None
+        materials = self.engine_materials(textures)
+        files = sorted({p for paths in textures.values() for p in paths})
+        send(app, "mesh", {"key": key, "mesh": mesh, "materials": materials, "textures": files})
+        name = "Unreal" if app == "unreal" else "Unity"
+        self.log(f"Sent '{key}' with {len(files)} texture(s) to {name}"
+                 + ("" if alive(app) else f" - it waits until {name} is open with the ShipMesh project"))
+        return materials
+
+    def export_for_blender(self, with_mesh=False):
+        textures = self._export_textures()
+        if textures is None:
+            return None
         if with_mesh and not os.path.isfile(self._mesh_path()):
             self.log("Low poly not found on disk - sending textures only")
             with_mesh = False
-        return self.send_textures(result.textures, with_mesh)
+        return self.send_textures(textures, with_mesh)
 
 
 # ---------------------------------------------------------------------------
@@ -421,7 +589,7 @@ class LinkPlugin:
         ev.DISPATCHER.connect_strong(ev.ExportTexturesEnded, self.core.on_export_ended)
         try:
             self.dock = sp_ui.add_dock_widget(self.widget)
-            self._reveal()
+            self._place_dock()
         except Exception:  # noqa: BLE001 - UI not started yet (startup module)
             self.core.paused = True
             ev.DISPATCHER.connect_strong(ev.GraphicalUserInterfaceStarted, self._add_dock_later)
@@ -434,7 +602,7 @@ class LinkPlugin:
         if self.dock is None:
             self.dock = self.sp_ui.add_dock_widget(self.widget)
         self.core.paused = False
-        self._reveal()
+        self._place_dock()
 
     def _reveal(self):
         """Painter may tab the new dock behind another panel: bring it to the front once."""
@@ -442,28 +610,93 @@ class LinkPlugin:
         if d is None:
             return
         try:
-            d.setMinimumWidth(260)
             d.show()
             d.raise_()
         except Exception:  # noqa: BLE001
             pass
 
+    def _place_dock(self):
+        """First run only: put the dock in the right column, tabbed with Substance 3D Assets
+        when that panel is there, else below the right column's panels. Later Painter keeps
+        wherever the user moved it."""
+        flag = os.path.join(root(), "status", "painter_dock_right")
+        if self.dock is None or os.path.exists(flag):
+            return
+        try:
+            Qt = self.QtCore.Qt
+            right = Qt.DockWidgetArea.RightDockWidgetArea
+            main = self.sp_ui.get_main_window()
+            docks = [w for w in main.findChildren(self.QtWidgets.QDockWidget)
+                     if w is not self.dock and main.dockWidgetArea(w) == right]
+            assets = next((w for w in docks if "substance 3d assets" in (w.windowTitle() or "").lower()), None)
+            self.dock.setFloating(False)
+            if assets is not None:
+                main.tabifyDockWidget(assets, self.dock)
+                assets.raise_()  # Assets stays in front; ShipMesh is one tab away
+                where = f"next to '{assets.windowTitle()}'"
+            else:
+                main.addDockWidget(right, self.dock, Qt.Orientation.Vertical)
+                where = "in the right column"
+            os.makedirs(os.path.dirname(flag), exist_ok=True)
+            open(flag, "w").close()
+            self.log(f"Panel placed {where}")
+        except Exception:  # noqa: BLE001 - layout is a nicety, never break the Link
+            pass
+
     def _build_widget(self):
+        """Compact: Painter has little room for extra panels. The log folds away."""
         W = self.QtWidgets
         self.widget = W.QWidget()
         self.widget.setObjectName("ShipMeshLink")
         self.widget.setWindowTitle("ShipMesh Link")
-        self.widget.setMinimumSize(260, 260)  # an empty-sized dock can end up invisible
+        self.widget.setMinimumWidth(200)  # an empty-sized dock can end up invisible
         lay = W.QVBoxLayout(self.widget)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(3)
+        top = W.QHBoxLayout()
+        self.dot = W.QLabel("\u25cf")
+        self.dot.setStyleSheet("color: #777;")
+        top.addWidget(self.dot)
         self.status = W.QLabel("Blender: -")
-        lay.addWidget(self.status)
-        send_btn = W.QPushButton("Send textures to Blender")
+        top.addWidget(self.status, 1)
+        lay.addLayout(top)
+        self.info = W.QLabel("")
+        self.info.setStyleSheet("color: #999;")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        row = W.QHBoxLayout()
+        send_btn = W.QPushButton("Send textures")
+        send_btn.setToolTip("Export the textures and send them to Blender")
         send_btn.clicked.connect(lambda _=False: self.core.export_for_blender())
-        lay.addWidget(send_btn)
-        mesh_btn = W.QPushButton("Send low poly + textures to Blender")
+        row.addWidget(send_btn, 1)
+        mesh_btn = W.QPushButton("+ low poly")
+        mesh_btn.setToolTip("Send the low poly mesh and the textures to Blender")
         mesh_btn.clicked.connect(lambda _=False: self.core.export_for_blender(with_mesh=True))
-        lay.addWidget(mesh_btn)
-        auto = W.QCheckBox("Send to Blender after every texture export")
+        row.addWidget(mesh_btn)
+        engines = W.QToolButton()
+        engines.setText("Engine")
+        engines.setToolTip("Export the textures and send them with the mesh straight to Unreal or Unity")
+        engines.setPopupMode(W.QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = W.QMenu(engines)
+        for text, app in (("Send to Unreal", "unreal"), ("Send to Unity", "unity")):
+            act = menu.addAction(text)
+            act.triggered.connect(lambda _=False, a=app: self.core.send_to_engine(a))
+        engines.setMenu(menu)
+        self.engine_menu = menu
+        row.addWidget(engines)
+        lay.addLayout(row)
+        row = W.QHBoxLayout()
+        for text, tip, fn in (("Get mesh", "Ask Blender to send this model again (painting kept)", self.core.request_mesh),
+                              ("Show in Blender", "Select and frame this model's objects in Blender", self.core.show_in_blender),
+                              ("Textures", "Open the folder with the textures sent to Blender", self.open_textures)):
+            b = W.QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, f=fn: f())
+            row.addWidget(b)
+            self.action_buttons = getattr(self, "action_buttons", []) + [b]
+        lay.addLayout(row)
+        auto = W.QCheckBox("Auto-send after texture export")
+        auto.setToolTip("Send to Blender after every texture export")
         auto.setChecked(True)
         auto.toggled.connect(lambda on: setattr(self.core, "auto_send", on))
         lay.addWidget(auto)
@@ -475,29 +708,80 @@ class LinkPlugin:
         for text, choice in (("Update mesh (keep painting)", "replace"),
                              ("New project", "new"), ("Ignore", "skip")):
             b = W.QPushButton(text)
-            b.setMinimumHeight(26)
             b.clicked.connect(lambda _=False, c=choice: self.core.resolve_waiting(c))
             wl.addWidget(b)
         self.wait_box.setVisible(False)
+        self.wait_box.setSizePolicy(W.QSizePolicy.Policy.Preferred, W.QSizePolicy.Policy.Fixed)
         lay.addWidget(self.wait_box)
+        row = W.QHBoxLayout()
+        self.log_toggle = W.QToolButton()
+        self.log_toggle.setText("Log")
+        self.log_toggle.setCheckable(True)
+        self.log_toggle.setToolButtonStyle(self.QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.log_toggle.setArrowType(self.QtCore.Qt.ArrowType.RightArrow)
+        self.log_toggle.setAutoRaise(True)
+        self.log_toggle.toggled.connect(self._show_log)
+        row.addWidget(self.log_toggle)
+        row.addStretch(1)
         copy_btn = W.QPushButton("Copy log")
         copy_btn.clicked.connect(self.copy_log)
-        lay.addWidget(copy_btn)
+        row.addWidget(copy_btn)
+        lay.addLayout(row)
         self.log_view = W.QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(200)
         self.log_view.setMinimumHeight(60)
-        self.wait_box.setSizePolicy(W.QSizePolicy.Policy.Preferred, W.QSizePolicy.Policy.Fixed)
-        lay.addWidget(self.log_view, 1)  # the log gives way; buttons keep their height
+        self.log_view.setVisible(False)
+        lay.addWidget(self.log_view, 1)
+        self.QtCore.QTimer.singleShot(0, lambda: self._fit_height(False))
+
+    def _show_log(self, on):
+        self.log_toggle.setArrowType(self.QtCore.Qt.ArrowType.DownArrow if on
+                                     else self.QtCore.Qt.ArrowType.RightArrow)
+        self.log_view.setVisible(on)
+        self._fit_height(on)
+
+    def _fit_height(self, log_open):
+        """Folded: the panel takes only what the buttons need (a dock does not shrink by itself)."""
+        if log_open:
+            self.widget.setMaximumHeight(16777215)
+            return
+        self.widget.layout().activate()
+        self.widget.setMaximumHeight(self.widget.minimumSizeHint().height())
 
     def _tick(self):
         try:
             if self._plugin_file_changed():
                 return
             self.core.poll()
-            self.status.setText("Blender: connected" if alive("blender") else "Blender: not running")
+            self._update_status()
         except Exception as ex:  # noqa: BLE001 - never kill the timer
             self.log(f"Link error: {ex}")
+
+    def _update_status(self):
+        up = alive("blender")
+        self.status.setText("Blender: connected" if up else "Blender: not running")
+        self.dot.setStyleSheet("color: #4caf50;" if up else "color: #777;")
+        key = self.core.current_key()
+        bits = [f"Project: {key}" if key else "No ShipMesh project open"]
+        if key and self.core.last_sent:
+            bits.append("last sent " + time.strftime("%H:%M", time.localtime(self.core.last_sent)))
+        self.info.setText(" \u00b7 ".join(bits))
+        for b in getattr(self, "action_buttons", [])[:2]:
+            b.setEnabled(bool(key) and up)
+        if getattr(self, "action_buttons", None):
+            self.action_buttons[2].setEnabled(bool(key) and os.path.isdir(self.core.textures_dir()))
+
+    def open_textures(self):
+        d = self.core.textures_dir()
+        if not d or not os.path.isdir(d):
+            self.log("No textures sent yet")
+            return
+        try:
+            from PySide6 import QtGui
+        except ImportError:
+            from PySide2 import QtGui
+        QtGui.QDesktopServices.openUrl(self.QtCore.QUrl.fromLocalFile(d))
 
     def _plugin_file_changed(self):
         """Blender updates this file; reload it in place instead of asking for a Painter restart."""
@@ -537,6 +821,7 @@ class LinkPlugin:
         if msg:
             self.wait_label.setText(f"'{msg.get('key')}' arrived, but another project is open.")
         self.wait_box.setVisible(bool(msg))
+        self._fit_height(self.log_toggle.isChecked())
         if msg:
             self._reveal()
             self.QtCore.QTimer.singleShot(0, lambda m=msg: self._ask(m))
@@ -551,10 +836,13 @@ class LinkPlugin:
         W = self.QtWidgets
         box = W.QMessageBox()
         box.setWindowTitle("ShipMesh Link")
+        dirty = self.core._needs_saving()
         box.setText(f"'{msg.get('key')}' arrived from Blender.\n"
-                    f"The open project '{self.core.current_key() or 'project'}' has unsaved changes.")
+                    f"The open project is '{self.core.current_key() or 'project'}'"
+                    + (" and has unsaved changes." if dirty else "."))
         box.setInformativeText("Update mesh: put it into the open project, painting kept.\n"
-                               "New project: close the open one without saving.")
+                               + ("New project: close the open one without saving." if dirty
+                                  else "New project: close the open one (it is saved) and start a new one."))
         rep = box.addButton("Update mesh", W.QMessageBox.ButtonRole.AcceptRole)
         new = box.addButton("New project", W.QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("Later", W.QMessageBox.ButtonRole.RejectRole)

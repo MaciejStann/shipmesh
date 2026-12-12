@@ -26,8 +26,9 @@ class FakeProject:
     def is_in_edition_state(self): return self.open
     def needs_saving(self): return self.dirty
     def close(self): self.calls.append(("close",)); self.open = False; self.meta = {}
-    def create(self, mesh_file_path, settings):
+    def create(self, mesh_file_path, settings, template_file_path=None):
         self.calls.append(("create", mesh_file_path, settings.kw)); self.open = True; self.mesh = mesh_file_path
+        self.template = template_file_path
     def last_imported_mesh_path(self): return getattr(self, "mesh", "")
     def reload_mesh(self, path, settings, cb):
         self.calls.append(("reload", path, settings.kw)); self.mesh = path; cb(self.reload_status)
