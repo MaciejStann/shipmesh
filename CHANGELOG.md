@@ -2,6 +2,11 @@
 
 All notable changes to ShipMesh. Versions follow `MAJOR.MINOR.PATCH`; the download for each is on the [Releases](https://github.com/MaciejStann/shipmesh/releases) page.
 
+## 0.23.1 - 2026-12-17
+
+- ZBrush: painted objects no longer arrive white. Polypaint came in as a colour attribute, but the new material did not read it; the import now puts a Color Attribute node into Base Color. Only on untouched materials: a texture or a base colour you picked stays. Objects an older version imported white are repaired when ZBrush sends them again.
+- ZBrush: Send to ZBrush works again in ZBrush 2026.2. That version does not run a `.txt` ZScript it is started with, so ShipMesh's own import script did nothing. ZBrush now only gets a compiled script: GoB's `GoB_Import.zsc`, until ShipMesh's own is compiled. The "ShipMesh" import mode (never switches tools) is back when a `ShipMesh_Import.zsc` sits next to the `.txt`.
+
 ## 0.23.0 - 2026-12-12
 
 - Unity: real materials. ShipMesh makes one material per Blender / Painter material in Assets/ShipMesh/<name>/Materials (Built-in Standard or URP Lit, picked from the project), with base colour, normal map and a metallic-smoothness map built from metallic + roughness (Unity has no roughness). Made once, so your edits stay; the textures are set again on every send.

@@ -190,8 +190,14 @@ def mesh_to_goz(obj, send=("uv", "groups", "polypaint")):
 
 
 def zbrush_import_script(kind="SHIPMESH"):
-    name = "GoB_Import.zsc" if kind == "GOB" else "ShipMesh_Import.txt"
-    return os.path.join(os.path.dirname(__file__), "companions", "zbrush", name)
+    """The script ZBrush is started with. Only compiled scripts (.zsc): ZBrush 2026.2 neither
+    runs nor compiles a .txt ZScript it is handed, so ShipMesh_Import.txt alone does nothing
+    there. Until a compiled ShipMesh_Import.zsc sits next to it, GoB's script does the import."""
+    folder = os.path.join(os.path.dirname(__file__), "companions", "zbrush")
+    own = os.path.join(folder, "ShipMesh_Import.zsc")
+    if kind != "GOB" and os.path.isfile(own):
+        return own
+    return os.path.join(folder, "GoB_Import.zsc")
 
 
 BIG_MESH = 1_000_000  # vertices: above this ZBrush takes long to load a GoZ file
@@ -520,11 +526,59 @@ def receive_file(path, take=("uv", "groups", "polypaint", "maps")):
         verb = "updated"
     mapping = dict(obj.get(GROUPS_PROP) or {})
     notes += apply_polygroups(obj, me, gm.groups, mapping)
+    if "polypaint" in take:
+        note = show_polypaint(obj, me)
+        if note:
+            notes.append(note)
     maps = {k: v for k, v in gm.maps.items() if v and os.path.isfile(v)} if "maps" in take else {}
     if maps:
         notes.append(wire_maps(obj, maps))
     log_line = f"{verb} '{obj.name}' ({len(me.vertices)} verts)"
     return log_line + (" - " + "; ".join(notes) if notes else "")
+
+
+POLYPAINT_NODE = "ShipMesh Polypaint"
+_PLAIN_GREY = 0.8  # Base Color of a material nobody has touched
+
+
+def show_polypaint(obj, me):
+    """Polypaint has to be seen: a Color Attribute node into Base Color of the object's
+    untouched materials (new from ZBrush, or left bare by 0.23.0 and earlier, which imported
+    painted objects white). A material with anything on Base Color, or a colour picked by
+    hand, is left alone."""
+    col = me.color_attributes.active_color
+    if col is None:
+        return ""
+    done = []
+    for mat in me.materials:
+        if mat is None or mat.name in done:
+            continue
+        if not mat.node_tree:
+            mat.use_nodes = True
+        nt = mat.node_tree
+        if nt is None:
+            continue
+        node = nt.nodes.get(POLYPAINT_NODE)
+        if node is not None and node.type == "VERTEX_COLOR":
+            node.layer_name = col.name  # ours from an earlier import: follow the attribute's name
+            continue
+        if any(n.type == "VERTEX_COLOR" or (n.type == "ATTRIBUTE" and n.attribute_name in me.color_attributes)
+               for n in nt.nodes):
+            continue  # already reads a colour attribute
+        bsdf = link_textures._principled(nt)
+        base = bsdf.inputs.get("Base Color")
+        if base is None or base.is_linked:
+            continue
+        r, g, b = base.default_value[:3]
+        if max(abs(r - _PLAIN_GREY), abs(g - _PLAIN_GREY), abs(b - _PLAIN_GREY)) > 0.01:
+            continue  # a colour somebody chose
+        node = nt.nodes.new("ShaderNodeVertexColor")
+        node.name = node.label = POLYPAINT_NODE
+        node.layer_name = col.name
+        node.location = (bsdf.location.x - 220, bsdf.location.y)
+        nt.links.new(node.outputs["Color"], base)
+        done.append(mat.name)
+    return f"polypaint shown on {', '.join(repr(n) for n in done)}" if done else ""
 
 
 def wire_maps(obj, maps):

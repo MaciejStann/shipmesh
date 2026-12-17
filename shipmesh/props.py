@@ -307,7 +307,8 @@ class SHIPMESH_Settings(PropertyGroup):
         name="ZBrush import", default="SHIPMESH",
         description="Script ZBrush runs to take in what Blender sends",
         items=[("SHIPMESH", "ShipMesh", "Same name replaces that SubTool in the tool you are in, a new name "
-                                        "becomes a new SubTool; never switches tools"),
+                                        "becomes a new SubTool; never switches tools. Needs a compiled "
+                                        "ShipMesh_Import.zsc - without it the GoB script is used"),
                ("GOB", "GoB script", "GoB's import script (as in 0.15 and earlier)")])
     zb_auto_receive: BoolProperty(
         name="Auto-receive", default=True,

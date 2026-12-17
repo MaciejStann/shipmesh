@@ -238,19 +238,29 @@ calls = []
 zbrush_link._launch_zbrush = lambda exe, script: calls.append((exe, script))
 for o in C.view_layer.objects: o.select_set(o == cube)
 bpy.ops.shipmesh.send_to_zbrush()
-ok(calls and calls[-1][0] == fake_zb and calls[-1][1].endswith("ShipMesh_Import.txt") and os.path.isfile(calls[-1][1]),
-   "ZBrush.exe + ShipMesh_Import.txt")
-C.scene.sfe.zb_script = "GOB"
-bpy.ops.shipmesh.send_to_zbrush()
-ok(calls[-1][1].endswith("GoB_Import.zsc"), "GoB script still there as a fallback")
+# ZBrush 2026.2 does not run (or compile) a .txt ZScript it is started with: only a compiled
+# .zsc is handed over. ShipMesh's own script has no compiled form yet, so GoB's does the import.
+ok(calls and calls[-1][0] == fake_zb and calls[-1][1].endswith("GoB_Import.zsc") and os.path.isfile(calls[-1][1]),
+   "ZBrush.exe + a compiled script (GoB_Import.zsc) while ShipMesh_Import.zsc does not exist")
+own_zsc = os.path.join(os.path.dirname(calls[-1][1]), "ShipMesh_Import.zsc")
+open(own_zsc, "wb").close()
+try:
+    bpy.ops.shipmesh.send_to_zbrush()
+    ok(calls[-1][1] == own_zsc, "a compiled ShipMesh_Import.zsc is used once it is there")
+    C.scene.sfe.zb_script = "GOB"
+    bpy.ops.shipmesh.send_to_zbrush()
+    ok(calls[-1][1].endswith("GoB_Import.zsc"), "GoB script on request")
+finally:
+    os.remove(own_zsc)
 C.scene.sfe.zb_script = "SHIPMESH"
+ok(not any(c[1].lower().endswith(".txt") for c in calls), "ZBrush is never started with a .txt script")
 ok(zbrush_link.big_meshes([cube]) == [], "small mesh: no warning")
 zbrush_link.BIG_MESH = 4
 ok(zbrush_link.big_meshes([cube]) and zbrush_link.big_meshes([cube])[0][0] == cube.name, "large mesh: warned before sending")
 zbrush_link.BIG_MESH = 1_000_000
 
 # the ZScript: brackets balance, and it imports into the active tool without switching tools
-src = open(zbrush_link.zbrush_import_script()).read()
+src = open(os.path.join(os.path.dirname(zbrush_link.zbrush_import_script()), "ShipMesh_Import.txt")).read()
 code = "\n".join(l.split("//")[0] if not l.lstrip().startswith(("/*", "*")) else "" for l in src.splitlines())
 ok(code.count("[") == code.count("]"), f"ZScript brackets balance ({code.count('[')} / {code.count(']')})")
 ok("SubToolSelect,found" in src and "Tool:SubTool:Insert" in src and "Tool:Plane3D" not in src,
@@ -268,6 +278,43 @@ for o in C.view_layer.objects: o.select_set(o == oth)
 C.view_layer.objects.active = oth
 bpy.ops.shipmesh.send_to_zbrush()
 ok(open(PROJ + "Other.ztn").read() == "", "empty ztn: ZBrush adds it to the current tool, no tool switch")
+
+print("== Polypaint from ZBrush is visible: Color Attribute node into Base Color")
+def base_source(mat):
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    links = bsdf.inputs["Base Color"].links
+    return (links[0].from_node if links else None), bsdf
+quad_v = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+quad_f = [(0, 1, 2, 3)]
+red = [(200, 10, 10)] * 4
+zbrush_file(PROJ + "Painted.GoZ", "Painted", quad_v, quad_f, [7], rgb=red)
+zbrush_link.receive_file(PROJ + "Painted.GoZ")
+pt = bpy.data.objects["Painted"]
+node, bsdf = base_source(pt.data.materials[0])
+ok(node is not None and node.type == "VERTEX_COLOR" and node.layer_name == pt.data.color_attributes.active_color.name,
+   "new painted object: its material reads the polypaint (was plain white)")
+zbrush_file(PROJ + "Plain.GoZ", "Plain", quad_v, quad_f, [7], rgb=[(255, 255, 255)] * 4)
+zbrush_link.receive_file(PROJ + "Plain.GoZ")
+ok(base_source(bpy.data.objects["Plain"].data.materials[0])[0] is None, "never painted (all white): no node added")
+nt = pt.data.materials[0].node_tree
+nt.nodes.remove(node)  # as 0.23.0 left it: colour attribute on the mesh, bare material
+zbrush_link.receive_file(PROJ + "Painted.GoZ")
+pt = bpy.data.objects["Painted"]
+ok(base_source(pt.data.materials[0])[0] is not None
+   and len([n for n in pt.data.materials[0].node_tree.nodes if n.type == "VERTEX_COLOR"]) == 1,
+   "sending again repairs an object an older version imported white (one node, no duplicates)")
+node, bsdf = base_source(pt.data.materials[0])
+nt = pt.data.materials[0].node_tree
+nt.nodes.remove(node)
+bsdf.inputs["Base Color"].default_value = (0.9, 0.2, 0.1, 1.0)
+zbrush_link.receive_file(PROJ + "Painted.GoZ")
+ok(base_source(bpy.data.objects["Painted"].data.materials[0])[0] is None, "a base colour picked by hand is left alone")
+bsdf = base_source(bpy.data.objects["Painted"].data.materials[0])[1]
+nt = bpy.data.objects["Painted"].data.materials[0].node_tree
+bsdf.inputs["Base Color"].default_value = (0.8, 0.8, 0.8, 1.0)
+tex = nt.nodes.new("ShaderNodeTexImage"); nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+zbrush_link.receive_file(PROJ + "Painted.GoZ")
+ok(base_source(bpy.data.objects["Painted"].data.materials[0])[0] == tex, "a texture on Base Color is left alone")
 
 print("== Panel")
 draw_all([c for c in sfe.ui.classes if c.__name__ == "SHIPMESH_PT_zbrush"], C, ok)
